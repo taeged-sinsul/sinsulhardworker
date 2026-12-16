@@ -1,0 +1,67 @@
+# SinsulHardWorker
+
+A Windows x64 journal and silent reminder app built with Windigo and SQLite. The main window is 1180 × 740 DIP and can be maximized. The Today view autosaves free-form text after one second. Recurring rules and one-off tasks have separate editors. Leave a one-off alarm time blank to keep the task on the list without a popup.
+
+## Build
+
+Install Go 1.27.5 or later. From PowerShell at the repository root run
+
+```powershell
+$env:CGO_ENABLED = '0'
+go test -count=1 ./...
+go vet ./...
+go generate ./cmd/sinsulhardworker
+go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.3.0" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
+```
+
+On Linux run the same tests and generation with `CGO_ENABLED=0` exported. Set `GOOS=windows GOARCH=amd64` for the cross-build. Generation runs pinned go-winres and places the ignored resource object beside the main package.
+
+## Startup and storage
+
+The first normal launch enables login startup in the current user's Run key unless Windows Startup Apps has disabled it. The default command includes `--tray`. To change this, use General settings or run `--startup off` or `--startup on`. Click the tray icon to restore the window. Right-click and choose 종료 to exit.
+
+The database is `%APPDATA%\SinsulHardWorker\data\work.db`. Daily snapshots in the adjacent `backups` folder retain seven days. Phase 0 databases in LocalAppData are not moved automatically. To use an earlier database, exit the app and copy it to the new location before first launch. Opening it upgrades the schema to v4.
+
+- `--data-dir <path>` runs an isolated instance with its own database, with external service calls, startup changes and updates disabled.
+- `--smoke-test` disables PocketBase and uses a temporary database unless you specify `--data-dir`.
+- `--test-alarm` uses a temporary database, starts hidden and schedules an alarm eight seconds later.
+- `--one-off "Task" --received 09:00 --due 15:00` creates work for today. Omit `--received` to use the current local time.
+- `--template input.xlsx --sheet Sheet1 --output daily.xlsx` retains the original single-workbook CLI export.
+
+## PocketBase sync
+
+Open 설정 → 동기화, check the server address and sign in. Use a server you trust with your work records, templates and AI keys. The app stores the session token with Windows DPAPI and discards the password. Each database stays bound to its original server and user after logout.
+
+On sign-in, an empty database restores the server snapshot. Existing records sync through a persistent queue. Automatic sync is enabled by default. Save changes to the checkbox to pause or resume background sync. AI key changes saved while signed in are sent to the server even when automatic sync is paused.
+
+Template and database backup uploads are manual. The backup excludes saved credentials. 서버에서 전체 복구 replaces local records, including pending edits, with the current server records. It does not download a database backup. See [server setup](server/pocketbase/README.md) for deployment details.
+
+## Signals, files and Flow
+
+Use 연동 · 파일 to refresh server signals, run configured watchers, save attachments or prepare an editable draft. AI 초안 작성 uses the selected provider when available and falls back to a local draft. Flow 게시 asks for confirmation before publishing the displayed text.
+
+Choose the server connector, direct access or disabled mode in 설정 → 연동. Direct access expects a compatible HTTPS API with GET `/items` and POST `/publish` under the configured base URL. The direct API key stays on the PC under Windows DPAPI.
+
+In 설정 → 동기화, automatic S3 archiving is on by default for signed-in users. It sends both the personal Markdown journal and company workbook to the configured bucket, independently of background record sync. Create the bucket in the storage console first. Managed file contents transfer separately through the download and upload buttons. Local paths stay on this PC. Refresh 활동 로그 to include recent server activity.
+
+## Daily reports
+
+Choose a company workbook in Settings → Templates. The default mapping expects the 일일업무보고 sheet, with rows 6–13 for today, 16–20 for tomorrow, 23–26 for issues, and A29 for miscellaneous notes. Use the template inspector to check dropdowns and layout. The personal Markdown template is optional.
+
+Choose 일지 작성 to generate a new draft. Use 초안 계속 편집 to return to the current in-memory draft. Save writes the Markdown, workbook and JSON sidecar under the configured output root, which defaults to the data directory's `reports` folder. Existing reports receive a shared collision suffix. History previews the journal and links to the export directory.
+
+In Settings → AI, select OpenAI (GPT 6.1 Terra, medium) or Gemini (Gemini 4 Hydrogen, medium) and save. Windows DPAPI protects each provider's key separately. Blank key fields keep the saved keys. If the selected provider has a key, 일지 작성 automatically sends the personal notes and previous journal text to that provider for the personal draft, even if the model field was blank in an earlier version. Without a key for that provider, both drafts are generated offline. Check all company fields before saving. High-severity privacy findings block export.
+
+## Updates and verification
+
+New installations check `taeged-sinsul/sinsulhardworker` for updates by default. You can change the GitHub repository in settings. Signed updates require a trusted base64 Ed25519 public key embedded at build time with `-X main.updatePublicKey=...`. The release workflow reads the repository variable `RELEASE_SIGNING_PUBLIC_KEY` and signs with the matching secret `RELEASE_SIGNING_PRIVATE_KEY`. Builds without a public key cannot install updates.
+
+Run these checks on an interactive desktop. Leave the foreground window unchanged while alarms appear.
+
+```powershell
+powershell.exe -NoProfile -File scripts/smoke.ps1
+$env:SHW_TEST_EXE = (Resolve-Path dist/sinsulhardworker.exe).Path
+go test -count=1 -v ./internal/ui
+```
+
+The smoke script tests Done, 10m, 30m and Open by default. Pass `-Action Open` to run one case. The optional desktop test drives the native controls using a temporary database and synthetic workbook.

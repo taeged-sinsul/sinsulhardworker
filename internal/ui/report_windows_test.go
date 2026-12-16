@@ -1,0 +1,500 @@
+package ui
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/rodrigocfd/windigo/co"
+	"github.com/rodrigocfd/windigo/win"
+	"github.com/xuri/excelize/v2"
+	"golang.org/x/sys/windows"
+	"sinsulhardworker/internal/ai"
+	"sinsulhardworker/internal/domain"
+	platform "sinsulhardworker/internal/platform/windows"
+	"sinsulhardworker/internal/report/xlsx"
+	"sinsulhardworker/internal/store/sqlite"
+)
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+func setupReport(t *testing.T) (*sqlite.Store, domain.AppSettings, string) {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := sqlite.Open(filepath.Join(dir, "work.db"))
+	check(t, err)
+	t.Cleanup(func() { store.Close() })
+	settings := domain.Defaults()
+	settings.OutputRootDir = filepath.Join(dir, "out")
+	settings.CompanyTemplatePath = filepath.Join(dir, "sample.xlsx")
+	settings.AuthorName = "A"
+	f := excelize.NewFile()
+	defer f.Close()
+	m := xlsx.DefaultMapping()
+	check(t, f.SetSheetName("Sheet1", m.Sheet))
+	_, err = f.NewSheet(m.LookupSheet)
+	check(t, err)
+	check(t, f.SetCellFormula(m.Sheet, "D3", `TEXT(B3,"aaa")`))
+	check(t, f.SetCellStr(m.LookupSheet, "A1", "시간대"))
+	check(t, f.SetCellStr(m.LookupSheet, "A2", "오전"))
+	check(t, f.SetCellStr(m.LookupSheet, "A3", "오후"))
+	check(t, f.SetCellStr(m.LookupSheet, "A4", "종일"))
+	check(t, f.SaveAs(settings.CompanyTemplatePath))
+	check(t, store.SaveSettings(settings))
+	return store, settings, dir
+}
+
+func TestProviderSwitching(t *testing.T) {
+	store, settings, _ := setupReport(t)
+	creds := platform.Credentials{Store: store}
+	check(t, creds.Save("openai_api_key", []byte("first")))
+	check(t, creds.Save("gemini_api_key", []byte("second")))
+	for _, provider := range []string{"openai", "gemini", "openai"} {
+		settings.AIProvider = provider
+		check(t, store.SaveSettings(settings))
+		var err error
+		settings, err = store.Settings()
+		check(t, err)
+		if settings.AIProvider != provider || settings.AIModel != domain.ModelForProvider(provider) {
+			t.Fatal("provider or model not persisted")
+		}
+		settings.AIModel = ""
+		if provider == "gemini" {
+			settings.AIModel = "stale-model"
+		}
+		client, label := buildAIClient(store, settings)
+		switch provider {
+		case "openai":
+			c, ok := client.(*ai.OpenAI)
+			if !ok || c.APIKey != "first" || c.Model != "gpt-6.1-terra" || label != "OpenAI (gpt-6.1-terra · 추론 보통)" {
+				t.Fatal("incorrect OpenAI client or status")
+			}
+		case "gemini":
+			c, ok := client.(*ai.Gemini)
+			if !ok || c.APIKey != "second" || c.Model != "gemini-4-hydrogen" || label != "Gemini (gemini-4-hydrogen · 추론 보통)" {
+				t.Fatal("incorrect Gemini client or status")
+			}
+		}
+	}
+	check(t, creds.Delete(platform.OpenAIKey))
+	if client, status := buildAIClient(store, settings); client != nil || !strings.Contains(status, "API 키 없음") {
+		t.Fatal("missing key must not use another provider")
+	}
+	check(t, store.SaveSecret(platform.OpenAIKey, []byte("invalid ciphertext")))
+	if client, status := buildAIClient(store, settings); client != nil || !strings.Contains(status, "키 확인 필요") {
+		t.Fatal("unreadable key must be reported")
+	}
+}
+
+func TestOfflineDraft(t *testing.T) {
+	s, settings, _ := setupReport(t)
+	now := time.Now()
+	id, err := s.AddOneOff("Task", "Details", now, now, false)
+	check(t, err)
+	check(t, s.Complete(id, now, "Details"))
+	d, err := generateDraft(context.Background(), s, settings, now)
+	check(t, err)
+	if !strings.Contains(d.status, "OpenAI") || !strings.Contains(d.status, "API 키 없음") || !strings.Contains(d.status, "오프라인") {
+		t.Fatal(d.status)
+	}
+	if d.PersonalSource != "offline" || len(d.Template) == 0 || !strings.Contains(d.PersonalMarkdown, "Task") || len(d.Company.Today) == 0 {
+		t.Fatal("offline inputs lost")
+	}
+	if (xlsx.GDIMeasurer{}).Lines("한글 한글 한글 한글\nA", 5, 11) < 3 {
+		t.Fatal("GDI wrapping")
+	}
+}
+
+// TestDesktopReport is opt-in because it drives a visible Windows application.
+// Set SHW_TEST_EXE to the absolute path of the release binary.
+func TestDesktopReport(t *testing.T) {
+	exe := os.Getenv("SHW_TEST_EXE")
+	if exe == "" {
+		t.Skip("interactive desktop required")
+	}
+	trapDesktopHTTP(t)
+	s, _, dir := setupReport(t)
+	cmd := exec.Command(exe, "--data-dir", dir)
+	check(t, cmd.Start())
+	var main win.HWND
+	defer func() {
+		if main != 0 {
+			main.PostMessage(co.WM_COMMAND, trayExit, 0)
+		}
+		timeout := time.AfterFunc(4*time.Second, func() { cmd.Process.Kill() })
+		defer timeout.Stop()
+		check(t, cmd.Wait())
+	}()
+	wait := func(label string, fn func() bool) {
+		t.Helper()
+		until := time.Now().Add(10 * time.Second)
+		for !fn() {
+			if time.Now().After(until) {
+				t.Fatal(label)
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+	}
+	cls := fmt.Sprintf("SinsulHardWorker-%x", sha256.Sum256([]byte(strings.ToLower(dir))))[:len("SinsulHardWorker")+17]
+	wait("window", func() bool {
+		main, _ = win.FindWindow(win.ClassNameStr(cls), "")
+		return main != 0 && main.IsWindowVisible()
+	})
+	controls := func(class string) []win.HWND {
+		var list []win.HWND
+		for _, w := range main.EnumChildWindows() {
+			name, _ := w.GetClassName()
+			if strings.EqualFold(name, class) && w.IsWindowVisible() {
+				list = append(list, w)
+			}
+		}
+		return list
+	}
+	button := func(title string) win.HWND {
+		t.Helper()
+		var target win.HWND
+		wait(title, func() bool {
+			for _, w := range controls("Button") {
+				txt, _ := w.GetWindowText()
+				if txt == title {
+					target = w
+					return true
+				}
+			}
+			return false
+		})
+		return target
+	}
+	click := func(title string) {
+		t.Helper()
+		check(t, button(title).PostMessage(co.BM_CLICK, 0, 0))
+		time.Sleep(120 * time.Millisecond)
+	}
+	write := func(i int, v string) {
+		t.Helper()
+		edits := controls("Edit")
+		if i >= len(edits) {
+			t.Fatalf("edit %d of %d", i, len(edits))
+		}
+		buf, err := windows.UTF16PtrFromString(v)
+		check(t, err)
+		send(edits[i], co.EM_SETSEL, 0, ^uintptr(0))
+		send(edits[i], co.EM_REPLACESEL, 1, uintptr(unsafe.Pointer(buf)))
+	}
+	tab := func(index int) {
+		dpi := main.GetDpiForWindow()
+		check(t, main.PostMessage(co.WM_LBUTTONUP, 0, win.LPARAM(((navTop+index*navH+navH/2)*dpi/96)<<16|80*dpi/96)))
+		time.Sleep(150 * time.Millisecond)
+	}
+	checkLayout := func() {
+		t.Helper()
+		bounds, err := main.GetWindowRect()
+		check(t, err)
+		var boxes []win.RECT
+		for _, w := range append(append(append(controls("Button"), controls("Edit")...), controls("ComboBox")...), controls("SysListView32")...) {
+			box, err := w.GetWindowRect()
+			check(t, err)
+			if box.Left < bounds.Left || box.Right > bounds.Right || box.Top < bounds.Top || box.Bottom > bounds.Bottom {
+				t.Fatal("control outside window", box)
+			}
+			for _, other := range boxes {
+				if max(box.Left, other.Left) < min(box.Right, other.Right) && max(box.Top, other.Top) < min(box.Bottom, other.Bottom) {
+					t.Fatal("overlapping controls", box, other)
+				}
+			}
+			boxes = append(boxes, box)
+		}
+		client, err := main.GetClientRect()
+		check(t, err)
+		t.Logf("controls clear, window %dx%d, client %dx%d", bounds.Right-bounds.Left, bounds.Bottom-bounds.Top, client.Right, client.Bottom)
+	}
+	today := time.Now().Format(time.DateOnly)
+	write(0, "1. Test\r\n2. Test")
+	wait("autosave", func() bool { n, err := s.DailyNote(today); return err == nil && n.RawText == "1. Test\n2. Test" })
+	write(1, "Task")
+	click("추가")
+	wait("one-off", func() bool {
+		items, _ := s.OneOffs()
+		return len(items) == 1 && items[0].WorkflowID == 0 && !items[0].AcknowledgedAt.IsZero()
+	})
+	click("완료")
+	wait("completion", func() bool { entries, _ := s.History(time.Now()); return len(entries) == 1 })
+	click("일지 작성")
+	button("다시 생성")
+	write(0, "# Test export")
+	write(3, "Edited task")
+	click("저장")
+	var record domain.ReportExportRecord
+	wait("dual export", func() bool {
+		records, _ := s.ReportExports(today)
+		if len(records) != 1 {
+			return false
+		}
+		record = records[0]
+		return true
+	})
+	b, err := os.ReadFile(record.PersonalPath)
+	check(t, err)
+	if string(b) != "# Test export" {
+		t.Fatal("edited markdown missing")
+	}
+	_, err = os.Stat(strings.TrimSuffix(record.CompanyPath, ".xlsx") + ".json")
+	check(t, err)
+	f, err := excelize.OpenFile(record.CompanyPath)
+	check(t, err)
+	defer f.Close()
+	task, err := f.GetCellValue(xlsx.DefaultMapping().Sheet, "C6")
+	check(t, err)
+	if task != "Edited task" {
+		t.Fatalf("edited cell = %q", task)
+	}
+	tab(1)
+	button("+ 새 루틴")
+	write(0, "Routine")
+	click("사용")
+	click("저장")
+	wait("disabled routine", func() bool { rules, _ := s.RoutineRules(); return len(rules) == 1 && !rules[0].Enabled })
+	write(0, "Updated routine")
+	click("저장")
+	wait("updated routine", func() bool {
+		rules, _ := s.RoutineRules()
+		return len(rules) == 1 && rules[0].Name == "Updated routine"
+	})
+	tab(2)
+	button("업무 추가")
+	write(0, "Second task")
+	write(3, "Details")
+	click("업무 추가")
+	wait("task notes", func() bool { items, _ := s.OneOffs(); return len(items) == 2 && items[0].Note == "Details" })
+	tab(linksTab)
+	button("AI 초안 작성")
+	checkLayout()
+	for _, name := range []string{"워처 실행", "첨부파일 저장", "Flow 게시"} {
+		if enabled(button(name)) {
+			t.Fatal("online action enabled", name)
+		}
+	}
+	write(0, "회의")
+	write(2, "안건을 검토합니다.")
+	click("AI 초안 작성")
+	wait("offline assist", func() bool {
+		var buf [1024]uint16
+		send(controls("Edit")[2], co.WM_GETTEXT, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
+		return strings.Contains(windows.UTF16ToString(buf[:]), "후속 조치")
+	})
+	click("관리 파일 (S3)")
+	checkLayout()
+	write(0, "테스트 문서")
+	write(1, record.CompanyPath)
+	write(2, "files/test.xlsx")
+	click("저장")
+	wait("managed file", func() bool {
+		files, err := s.ListManagedFiles()
+		return err == nil && len(files) == 1 && files[0].LocalPath == record.CompanyPath
+	})
+	click("활동 로그")
+	checkLayout()
+	click("새로고침")
+	tab(historyTab)
+	button("폴더 열기")
+	tab(settingsTab)
+	click("템플릿")
+	button("검사")
+	click("AI")
+	edits, combos := controls("Edit"), controls("ComboBox")
+	if len(edits) != 3 || len(combos) != 1 {
+		t.Fatal("AI fields")
+	}
+	style, err := edits[0].Style()
+	check(t, err)
+	if style&co.WS(co.ES_READONLY) == 0 {
+		t.Fatal("model field is editable")
+	}
+	selectProvider := func(i int) {
+		t.Helper()
+		combo := controls("ComboBox")[0]
+		id, err := combo.GetDlgCtrlID()
+		check(t, err)
+		send(combo, co.CB_SETCURSEL, uintptr(i), 0)
+		send(main, co.WM_COMMAND, uintptr(co.CBN_SELCHANGE)<<16|uintptr(id), uintptr(combo))
+		var buf [128]uint16
+		send(controls("Edit")[0], co.WM_GETTEXT, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
+		if got := windows.UTF16ToString(buf[:]); got != aiProviders[i].modelLabel() {
+			t.Fatalf("provider %d displayed %q", i, got)
+		}
+	}
+	write(1, "synthetic-openai")
+	write(2, "synthetic-gemini")
+	selectProvider(1)
+	click("동기화")
+	checkSyncTab := func() {
+		t.Helper()
+		edits := controls("Edit")
+		if len(edits) != 4 {
+			t.Fatal("sync fields")
+		}
+		style, err := edits[2].Style()
+		check(t, err)
+		if style&co.WS(co.ES_PASSWORD) == 0 {
+			t.Fatal("unmasked password")
+		}
+		for _, name := range []string{"로그인 및 동기화", "연결 확인", "로그아웃", "지금 동기화", "템플릿 업로드", "DB 백업 업로드", "서버에서 전체 복구"} {
+			if enabled(button(name)) {
+				t.Fatal("network action enabled in isolated mode")
+			}
+		}
+		checkLayout()
+	}
+	checkSyncTab()
+	click("연동")
+	checkLayout()
+	style, err = controls("Edit")[2].Style()
+	check(t, err)
+	if style&co.WS(co.ES_PASSWORD) == 0 {
+		t.Fatal("unmasked Flow key")
+	}
+	write(2, "synthetic-flow")
+	check(t, main.PostMessage(co.WM_SYSCOMMAND, 0xf030, 0))
+	wait("maximize", main.IsZoomed)
+	time.Sleep(200 * time.Millisecond)
+	checkLayout()
+	click("동기화")
+	checkSyncTab()
+	tab(linksTab)
+	checkLayout()
+	click("관리 파일 (S3)")
+	checkLayout()
+	click("시그널 · Flow")
+	checkLayout()
+	tab(settingsTab)
+	check(t, main.PostMessage(co.WM_SYSCOMMAND, 0xf120, 0))
+	wait("restore", func() bool { return !main.IsZoomed() })
+	// Test an exact target client area independently of the taskbar height.
+	if main.GetDpiForWindow() == 96 {
+		outer, err := main.GetWindowRect()
+		check(t, err)
+		client, err := main.GetClientRect()
+		check(t, err)
+		size := win.SIZE{Cx: outer.Right - outer.Left, Cy: outer.Bottom - outer.Top}
+		resize := func(sz win.SIZE) {
+			check(t, main.SetWindowPos(0, win.POINT{}, sz, co.SWP_NOACTIVATE|co.SWP_NOZORDER|co.SWP_NOMOVE|co.SWP_NOSENDCHANGING))
+			time.Sleep(150 * time.Millisecond)
+		}
+		resize(win.SIZE{Cx: size.Cx + 1920 - client.Right, Cy: size.Cy + 1009 - client.Bottom})
+		checkLayout()
+		if r, _ := main.GetClientRect(); r.Right != 1920 || r.Bottom != 1009 {
+			t.Fatal("target size", r)
+		}
+		click("연동")
+		checkLayout()
+		tab(linksTab)
+		checkLayout()
+		click("관리 파일 (S3)")
+		checkLayout()
+		click("활동 로그")
+		checkLayout()
+		tab(settingsTab)
+		resize(size)
+	}
+	click("업데이트")
+	button("업데이트 확인")
+	click("일반")
+	click("닫을 때 트레이로 보내기")
+	// Simulate a pull committed while the form still shows old values.
+	check(t, s.UpdateSettings(func(v *domain.AppSettings) {
+		v.AuthorName, v.HireDate = "synced", "2020-01-02"
+		v.PersonalTemplatePath = filepath.Join(dir, "synced.md")
+	}))
+	click("저장")
+	wait("settings", func() bool {
+		settings, err := s.Settings()
+		return err == nil && !settings.CloseToTray && !settings.StartupInitialized &&
+			settings.AuthorName == "synced" && settings.HireDate == "2020-01-02" &&
+			settings.PersonalTemplatePath == filepath.Join(dir, "synced.md") &&
+			settings.AIProvider == "gemini" && settings.AIModel == "gemini-4-hydrogen"
+	})
+	flowKey, err := (platform.Credentials{Store: s}).Load("flow_api_key")
+	check(t, err)
+	if string(flowKey) != "synthetic-flow" {
+		t.Fatal("incorrect saved Flow key")
+	}
+	clear(flowKey)
+	// Switch twice after saving, leaving both password fields empty.
+	for _, i := range []int{0, 1} {
+		click("AI")
+		if int(send(controls("ComboBox")[0], co.CB_GETCURSEL, 0, 0)) != 1-i {
+			t.Fatal("saved provider not selected")
+		}
+		selectProvider(i)
+		click("저장")
+		option := aiProviders[i]
+		wait("saved provider switch", func() bool {
+			settings, err := s.Settings()
+			return err == nil && settings.AIProvider == option.id
+		})
+		key, err := (platform.Credentials{Store: s}).Load(option.key)
+		check(t, err)
+		if string(key) != "synthetic-"+option.id {
+			t.Fatal("saved key changed during provider switch")
+		}
+		clear(key)
+	}
+	// Signals share the silent popup but provide a separate dismiss action.
+	for _, status := range []string{"done", "dismissed"} {
+		sig := domain.Signal{ID: status, DedupeKey: status, Title: "새 공지", SignalType: "watcher_match", DeliverAt: time.Now().Add(-time.Second)}
+		_, _, err := s.UpsertSignalAndMaterialize(sig)
+		check(t, err)
+		check(t, main.PostMessage(co.WM_TIMECHANGE, 0, 0))
+		var popup win.HWND
+		wait("signal popup", func() bool {
+			popup, _ = win.FindWindow(win.ClassNameStr(cls+"Alarm"), "")
+			return popup != 0 && popup.IsWindowVisible()
+		})
+		dpi := popup.GetDpiForWindow()
+		x := popupBtnX + 31
+		if status == "dismissed" {
+			x += 4 * 70
+		}
+		check(t, popup.PostMessage(co.WM_LBUTTONUP, 0, win.LPARAM(((120*dpi/96)<<16)|(x*dpi/96))))
+		wait("signal result", func() bool {
+			stored, err := s.GetSignal(sig.ID)
+			return err == nil && stored.Status == status && !popup.IsWindowVisible()
+		})
+	}
+	// A wall-clock change and a resume both replan independent alarms.
+	for j, delay := range []time.Duration{10 * time.Minute, 30 * time.Minute} {
+		now := time.Now().Add(-time.Second)
+		id, err := s.AddOneOff("Alarm", "", now, now, true)
+		check(t, err)
+		if j == 0 {
+			check(t, main.PostMessage(co.WM_TIMECHANGE, 0, 0))
+		} else {
+			check(t, main.PostMessage(co.WM_POWERBROADCAST, 0x12, 0))
+		}
+		var popup win.HWND
+		wait("alarm after reconciliation", func() bool {
+			popup, _ = win.FindWindow(win.ClassNameStr(cls+"Alarm"), "")
+			return popup != 0 && popup.IsWindowVisible()
+		})
+		dpi := popup.GetDpiForWindow()
+		start := time.Now()
+		x, y := popupBtnX+(j+1)*popupStep+popupBtnW/2, popupBtnY+popupBtnH/2
+		check(t, popup.PostMessage(co.WM_LBUTTONUP, 0, win.LPARAM(((y*dpi/96)<<16)|(x*dpi/96))))
+		wait("snooze duration", func() bool {
+			i, err := s.Item(id)
+			return err == nil && i.Status == domain.Snoozed && i.SnoozedUntil.Sub(start) >= delay-time.Second && i.SnoozedUntil.Sub(start) < delay+3*time.Second
+		})
+	}
+	wait("backup", func() bool { files, _ := filepath.Glob(filepath.Join(dir, "backups", "*.db")); return len(files) == 1 })
+}

@@ -1,0 +1,171 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"regexp"
+	"strings"
+	"syscall"
+	"testing"
+
+	"sinsulhardworker/internal/ai"
+	"sinsulhardworker/internal/domain"
+	"sinsulhardworker/internal/remote/pbclient"
+	"sinsulhardworker/internal/report/dual"
+	"sinsulhardworker/internal/report/xlsx"
+	"sinsulhardworker/internal/store/sqlite"
+	syncengine "sinsulhardworker/internal/sync"
+	"sinsulhardworker/internal/updater"
+)
+
+func TestSyncValidationMessages(t *testing.T) {
+	if got := FriendlyErrorKO("", domain.ErrPocketBaseHTTPS); got != "보안을 위해 외부 PocketBase 서버는 https:// 주소만 사용할 수 있습니다." {
+		t.Fatal(got)
+	}
+	if got := FriendlyErrorKO("", syncengine.ErrPayloadTooLarge); !strings.Contains(got, "2 MiB") {
+		t.Fatal(got)
+	}
+}
+
+// latinWord finds English words that must not reach the user. Allowed
+// technical tokens are removed first.
+var latinWord = regexp.MustCompile(`[A-Za-z]{3,}`)
+var allowed = strings.NewReplacer("API", "", "GitHub", "", "owner/repo", "", "HH:MM", "", "YYYY-MM-DD", "", "xlsx", "", "DPAPI", "", "AI", "")
+
+func assertKorean(t *testing.T, got string) {
+	t.Helper()
+	if got == "" || !hasHangul(got) {
+		t.Fatalf("not Korean: %q", got)
+	}
+	if w := latinWord.FindString(allowed.Replace(got)); w != "" {
+		t.Fatalf("English word %q leaked into %q", w, got)
+	}
+}
+
+func TestFriendlyErrorKO(t *testing.T) {
+	_, openEmpty := os.Open("")
+	_, openMissing := os.Open(`C:\definitely\missing\file.xlsx`)
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{openEmpty, "파일 경로를 먼저 선택해 주세요."},
+		{openMissing, "지정한 파일 또는 폴더를 찾을 수 없습니다."},
+		{errors.New("open : The system cannot find the file specified."), "지정한 파일 또는 폴더를 찾을 수 없습니다."},
+		{&os.PathError{Op: "open", Path: "x", Err: os.ErrPermission}, "파일 또는 폴더 접근 권한이 없습니다."},
+		{&os.PathError{Op: "open", Path: "x", Err: syscall.Errno(32)}, "다른 프로그램에서 열려"},
+		{fmt.Errorf("wrap: %w", context.DeadlineExceeded), "요청 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요."},
+		{&ai.APIError{Provider: "openai", StatusCode: 401}, "API 인증에 실패했습니다. 설정에서 API 키를 확인해 주세요."},
+		{&ai.APIError{Provider: "gemini", StatusCode: 403}, "API 인증에 실패했습니다. 설정에서 API 키를 확인해 주세요."},
+		{fmt.Errorf("openai: %w", &ai.APIError{StatusCode: 429}), "API 요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."},
+		{&net.DNSError{Err: "no such host", Name: "api.example"}, "네트워크 연결을 확인해 주세요."},
+		{fmt.Errorf("read: %w", io.ErrUnexpectedEOF), "네트워크 연결을 확인해 주세요."},
+		{fmt.Errorf("export: %w", dual.ErrBlocked), "비공개 메모 내용이 회사 보고서에 포함되어 저장이 차단되었습니다. 검토 후 수정해 주세요."},
+		{updater.ErrVersion, "이미 최신 버전"},
+		{updater.ErrSignature, "서명"},
+		{errors.New("release download failed"), "네트워크 연결을 확인해 주세요."},
+		{errors.New("invalid repository"), "owner/repo"},
+		{fmt.Errorf("%w: C:\\out\\a.xlsx", xlsx.ErrExists), "같은 이름의 파일"},
+		{errors.New("xlsx: template zip: zip: not a valid zip file"), "올바른 엑셀(.xlsx) 파일이 아닙니다."},
+		{errors.New("database is locked (5) (SQLITE_BUSY)"), "사용 중"},
+		{errors.New("expected HH:MM"), "HH:MM"},
+		{errors.New("something nobody anticipated"), fallbackKO},
+		{ko("업무 제목을 입력해 주세요."), "업무 제목을 입력해 주세요."},
+	}
+	for _, c := range cases {
+		got := friendlyErrorKO("", c.err)
+		if !strings.Contains(got, c.want) {
+			t.Errorf("%v: got %q, want %q", c.err, got, c.want)
+		}
+		assertKorean(t, got)
+	}
+	got := friendlyErrorKO("", step("템플릿을 검사하지 못했습니다.", openMissing))
+	if got != "템플릿을 검사하지 못했습니다. 지정한 파일 또는 폴더를 찾을 수 없습니다." {
+		t.Fatal(got)
+	}
+	if got := friendlyErrorKO("업데이트를 확인하지 못했습니다.", errors.New("boom")); !strings.HasPrefix(got, "업데이트를 확인하지 못했습니다.") {
+		t.Fatal(got)
+	}
+	assertKorean(t, FriendlyErrorKO("시작하지 못했습니다.", errors.New("choose one operation")))
+	if friendlyErrorKO("", nil) != "" {
+		t.Fatal("nil error must be silent")
+	}
+}
+
+func TestPocketBaseErrorsKO(t *testing.T) {
+	for code, want := range map[int]string{400: "비밀번호", 401: "로그인", 403: "권한", 404: "서버 주소", 429: "요청", 502: "재시작", 503: "재시작", 524: "초과", 500: "서버"} {
+		got := friendlyErrorKO("", fmt.Errorf("wrap: %w", &pbclient.APIError{Status: code, Message: "서버 raw response"}))
+		assertKorean(t, got)
+		if !strings.Contains(got, want) {
+			t.Errorf("%d: %s", code, got)
+		}
+	}
+	for _, err := range []error{syncengine.ErrUnauthorized, syncengine.ErrAuthNeeded, syncengine.ErrConflict, sqlite.ErrAccountMismatch, pbclient.ErrNotAuthenticated, errors.New("invalid PocketBase URL"), errors.New("pbclient: identity and password are required"), errors.New("template SHA-256 mismatch"), errors.New("pbclient: network offline")} {
+		got := friendlyErrorKO("", err)
+		assertKorean(t, got)
+		if got == fallbackKO {
+			t.Errorf("no mapping for %v", err)
+		}
+	}
+}
+
+func TestWarningsKO(t *testing.T) {
+	for _, w := range []dual.Warning{
+		{Code: "privacy_leak", Severity: dual.SeverityBlock, Field: "today[0].task", Message: `possible private content "연봉" (denylist match) in company report`},
+		{Code: "enum_mismatch", Severity: dual.SeverityWarn, Field: "tomorrow[2].category", Message: `"개발" is not in the template dropdown (A, B); cleared`},
+		{Code: "enum_normalized", Severity: dual.SeverityInfo, Field: "issues[1].column_d", Message: `"오전 " normalized to "오전"`},
+		{Code: "slot_overflow", Severity: dual.SeverityWarn, Field: "today", Message: "today has 9 rows but the template holds 8; extra rows will be dropped"},
+		{Code: "carry_unresolved", Severity: dual.SeverityInfo, Field: "carry", Message: `yesterday's planned item "보고서" is not in today's report; confirm it is finished or still planned`},
+		{Code: "template_drift", Severity: dual.SeverityWarn, Message: "writable slot C6 contains formula =A1 and will be left untouched"},
+		{Code: "offline", Severity: dual.SeverityInfo, Message: "no AI provider configured; deterministic drafts generated"},
+		{Code: "unknown_future_code", Severity: dual.SeverityWarn, Message: "future english"},
+	} {
+		assertKorean(t, warningKO(w))
+	}
+	if got := warningKO(dual.Warning{Code: "privacy_leak", Severity: dual.SeverityBlock, Field: "today[0].task", Message: `possible private content "연봉" (denylist match)`}); !strings.Contains(got, "[차단] 오늘 1행 업무 내용") || !strings.Contains(got, "연봉") {
+		t.Fatal(got)
+	}
+	for _, w := range []xlsx.Warning{{Code: "slot_overflow", Table: "today"}, {Code: "formula_protected", Cell: "C6"}, {Code: "empty_task", Table: "issues", Cell: "C20"}, {Code: "x"}} {
+		assertKorean(t, xlsxWarningKO(w))
+	}
+	for _, s := range []string{
+		"protected cell D3 has no formula in the template",
+		"dateCell B3 is inside a merged range but is not its anchor",
+		`lookup sheet "목록" not found`,
+		"validation list for category (B6) differs from lookup \"cat\"",
+		"no dropdown validation on B6 for category; using lookup \"cat\"",
+		"something new",
+	} {
+		assertKorean(t, driftKO(s))
+	}
+	if got := driftKO("lookup project: column header \"프로젝트\" not found"); got != "목록 시트에서 프로젝트 값을 읽지 못했습니다." {
+		t.Fatal(got)
+	}
+}
+
+func TestIntegrationErrorsKO(t *testing.T) {
+	for _, tc := range []struct {
+		path   string
+		status int
+		want   string
+	}{
+		{"s3/upload", 412, "콘솔"}, {"s3/upload", 409, "등록되지 않은"}, {"s3/upload", 413, "50"}, {"s3/download", 400, "키"}, {"signals/ack", 409, "시그널"}, {"watchers/run", 409, "워처"}, {"flow/items", 503, "연동"}, {"flow/publish", 412, "연동"},
+	} {
+		got := FriendlyErrorKO("", errors.Join(syncengine.ErrConflict, &pbclient.APIError{Path: "/api/shw/" + tc.path, Status: tc.status, Message: "private upstream response"}))
+		assertKorean(t, got)
+		if !strings.Contains(got, tc.want) {
+			t.Error(tc, got)
+		}
+	}
+	for _, err := range []error{syncengine.ErrFlowNotConfigured, errors.New("file exceeds 50 MiB"), pbclient.ValidateS3Key("../bad"), errors.New("Flow HTTP 503"), errors.New("invalid signal acknowledgement"), errors.New("missing Flow API key")} {
+		got := FriendlyErrorKO("", err)
+		assertKorean(t, got)
+		if got == fallbackKO {
+			t.Error(err)
+		}
+	}
+}

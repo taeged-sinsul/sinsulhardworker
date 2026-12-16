@@ -1,0 +1,553 @@
+package ui
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unicode"
+
+	"sinsulhardworker/internal/ai"
+	"sinsulhardworker/internal/domain"
+	"sinsulhardworker/internal/remote/pbclient"
+	"sinsulhardworker/internal/report/dual"
+	"sinsulhardworker/internal/report/xlsx"
+	"sinsulhardworker/internal/store/sqlite"
+	syncengine "sinsulhardworker/internal/sync"
+	"sinsulhardworker/internal/updater"
+)
+
+// Every message that reaches the status bar, a message box or the review
+// panel goes through this file. Raw Go, Win32, HTTP, SQLite, Excelize or AI
+// error text must never be shown to the user.
+
+// koError is a message already written for the user.
+type koError string
+
+func (e koError) Error() string { return string(e) }
+
+// ko returns an error whose text is shown to the user unchanged.
+func ko(msg string) error { return koError(msg) }
+
+// stepError tells the user which step failed, e.g. "개인 템플릿을 읽지 못했습니다."
+type stepError struct {
+	step string
+	err  error
+}
+
+func (e *stepError) Error() string { return e.step + ": " + e.err.Error() }
+func (e *stepError) Unwrap() error { return e.err }
+
+// step wraps err with a Korean description of the failed step.
+func step(what string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &stepError{what, err}
+}
+
+const fallbackKO = "작업을 완료하지 못했습니다. 입력한 내용과 파일을 확인한 뒤 다시 시도해 주세요."
+
+// FriendlyErrorKO is friendlyErrorKO for callers outside the package.
+func FriendlyErrorKO(context string, err error) string { return friendlyErrorKO(context, err) }
+
+// friendlyErrorKO turns err into one or two short Korean sentences. context,
+// when set, is a full sentence describing the failed action such as
+// "템플릿을 검사하지 못했습니다." and is placed in front of the cause.
+func friendlyErrorKO(context string, err error) string {
+	if err == nil {
+		return ""
+	}
+	var s *stepError
+	if errors.As(err, &s) && context == "" {
+		context = s.step
+	}
+	cause := explainKO(err)
+	if cause == "" {
+		if context != "" {
+			return context + " 잠시 후 다시 시도해 주세요."
+		}
+		return fallbackKO
+	}
+	if context == "" || cause == context {
+		return cause
+	}
+	return context + " " + cause
+}
+
+var (
+	errnoInUse    = []syscall.Errno{32, 33}                              // sharing and lock violation
+	errnoDiskFull = []syscall.Errno{39, 112}                             // handle disk full, disk full
+	errnoBadName  = []syscall.Errno{123, 161, 206, 267}                  // invalid name, bad path, too long, not a directory
+	errnoNotReady = []syscall.Errno{15, 21, 53, 64, 67, 121, 1231, 1232} // drive, network path or share unavailable
+)
+
+// explainKO returns the Korean cause of err, or "" when unknown.
+func explainKO(err error) string {
+	var k koError
+	if errors.As(err, &k) {
+		return string(k)
+	}
+	const flowSetup = "설정의 연동 탭에서 플로우 주소와 키를 확인해 주세요. 서버 방식은 관리자에게 연동 경로와 키 설정을 요청해 주세요."
+	const tooLarge = "S3에는 50메비바이트 이하의 파일만 저장할 수 있습니다."
+	const badKey = "S3 키를 확인해 주세요. 빈 경로, 점으로 시작하는 이름, 역슬래시, 콜론은 사용할 수 없습니다."
+	if errors.Is(err, syncengine.ErrFlowNotConfigured) {
+		return flowSetup
+	}
+	var pb *pbclient.APIError
+	if errors.As(err, &pb) {
+		code, _ := pb.Data["code"].(string)
+		switch {
+		case (pb.Status == 503 || pb.Status == 412) && (strings.Contains(pb.Path, "/flow/") || strings.HasPrefix(code, "flow_")):
+			return flowSetup
+		case pb.Status == 412 && strings.Contains(pb.Path, "/s3/"):
+			return "S3 버킷이 없습니다. 저장소 관리 콘솔에서 버킷을 먼저 만들어 주세요."
+		case pb.Status == 409 && strings.Contains(pb.Path, "/s3/"):
+			return "같은 키에 등록되지 않은 파일이 있습니다. 다른 S3 키를 사용해 주세요."
+		case pb.Status == 409 && strings.Contains(pb.Path, "/watchers/"):
+			return "이미 워처가 실행 중입니다. 잠시 후 다시 시도해 주세요."
+		case pb.Status == 409 && strings.Contains(pb.Path, "/signals/"):
+			return "이미 처리된 시그널의 상태를 바꿀 수 없습니다. 목록을 새로고침해 주세요."
+		case pb.Status == 413 && strings.Contains(pb.Path, "/s3/"):
+			return tooLarge
+		case pb.Status == 400 && strings.Contains(pb.Path, "/s3/"):
+			return badKey
+		}
+		switch pb.Status {
+		case 400:
+			if pb.Path == "" || strings.HasSuffix(pb.Path, "/auth-with-password") {
+				return "이메일 또는 비밀번호가 올바르지 않습니다."
+			}
+			return "서버가 요청을 처리할 수 없습니다. 입력한 내용을 확인해 주세요."
+		case 401:
+			return "로그인이 만료되었습니다. 다시 로그인해 주세요."
+		case 403:
+			return "이 계정에는 해당 작업을 수행할 권한이 없습니다."
+		case 404:
+			return "동기화 서비스를 찾을 수 없습니다. 서버 주소와 서버 설정을 확인해 주세요."
+		case 413:
+			return "전송할 데이터가 너무 큽니다. 파일 크기를 확인해 주세요."
+		case 429:
+			return "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요."
+		case 502, 503:
+			return "서버가 재시작 중이거나 일시적으로 응답하지 않습니다. 잠시 후 다시 시도해 주세요."
+		case 408, 504, 524:
+			return "서버 응답 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요."
+		default:
+			return "동기화 서버에서 요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요."
+		}
+	}
+	msg := err.Error()
+	low := strings.ToLower(msg)
+
+	switch {
+	case containsAny(low, "50 mib", "52428800"):
+		return tooLarge
+	case containsAny(low, "invalid s3 object key", "invalid managed file destination", "invalid archive destination"):
+		return badKey
+	case strings.Contains(low, "invalid bucket name"):
+		return "S3 버킷 이름을 확인해 주세요."
+	case containsAny(low, "s3 upload receipt", "s3 checksum", "managed file sha-256"):
+		return "파일 검증에 실패했습니다. 원본을 확인한 뒤 다시 전송해 주세요."
+	case strings.Contains(low, "managed file revision"):
+		return "파일 정보가 변경되었습니다. 목록에서 다시 선택해 주세요."
+	case strings.Contains(low, "missing managed file path"):
+		return "업로드할 로컬 파일을 선택해 주세요."
+	case strings.Contains(low, "watcher run"):
+		return "일부 워처를 실행하지 못했습니다. 활동 로그를 확인해 주세요."
+	case containsAny(low, "invalid signal", "invalid ack"):
+		return "시그널 정보를 확인할 수 없습니다. 목록을 새로고침해 주세요."
+	case containsAny(low, "flow http 503", "flow http 412", "flow requires", "missing flow api", "missing flow credentials"):
+		return flowSetup
+	case containsAny(low, "flow http 401", "flow http 403"):
+		return "플로우 인증에 실패했습니다. 연동 키와 권한을 확인해 주세요."
+	case containsAny(low, "flow project", "flow title", "flow body", "flow publish fields"):
+		return "게시할 프로젝트와 제목, 본문 길이를 확인해 주세요."
+	case containsAny(low, "flow http", "flow network", "invalid flow", "missing flow"):
+		return "플로우 요청에 실패했습니다. 연동 주소와 연결 상태를 확인해 주세요."
+	case errors.Is(err, domain.ErrPocketBaseHTTPS):
+		return "보안을 위해 외부 PocketBase 서버는 https:// 주소만 사용할 수 있습니다."
+	case errors.Is(err, syncengine.ErrPayloadTooLarge):
+		return "동기화할 항목이 2 MiB를 초과했습니다. 내용을 줄인 뒤 다시 저장해 주세요."
+	case errors.Is(err, syncengine.ErrAuthNeeded), errors.Is(err, syncengine.ErrUnauthorized), errors.Is(err, pbclient.ErrNotAuthenticated):
+		return "로그인이 만료되었거나 필요합니다. 동기화 설정에서 다시 로그인해 주세요."
+	case errors.Is(err, syncengine.ErrConflict):
+		return "다른 기기에서 같은 내용을 변경했습니다. 잠시 후 다시 동기화해 주세요."
+	case errors.Is(err, sqlite.ErrAccountMismatch):
+		return "이 PC의 데이터에 연결된 서버와 계정으로 로그인해 주세요."
+	case errors.Is(err, dual.ErrBlocked):
+		return "비공개 메모 내용이 회사 보고서에 포함되어 저장이 차단되었습니다. 검토 후 수정해 주세요."
+	case errors.Is(err, context.Canceled):
+		return "작업이 취소되었습니다."
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
+		return "요청 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요."
+	case errors.Is(err, updater.ErrVersion):
+		return "이미 최신 버전을 사용하고 있습니다."
+	case errors.Is(err, updater.ErrSignature):
+		return "업데이트 서명을 확인할 수 없어 설치를 중단했습니다."
+	case errors.Is(err, updater.ErrChecksum):
+		return "내려받은 업데이트 파일이 손상되어 설치를 중단했습니다."
+	case errors.Is(err, ai.ErrRefused):
+		return "AI 서비스가 요청을 거절했습니다. 메모 내용을 확인한 뒤 다시 시도해 주세요."
+	case errors.Is(err, ai.ErrNoClient):
+		return "AI 공급사가 설정되지 않았습니다. 설정에서 API 키를 확인해 주세요."
+	case errors.Is(err, xlsx.ErrExists), errors.Is(err, fs.ErrExist):
+		return "같은 이름의 파일이 이미 있습니다. 파일 이름 규칙을 확인해 주세요."
+	}
+
+	var api *ai.APIError
+	if errors.As(err, &api) {
+		switch code := api.StatusCode; {
+		case code == 401 || code == 403:
+			return "API 인증에 실패했습니다. 설정에서 API 키를 확인해 주세요."
+		case code == 429:
+			return "API 요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
+		case code == 404:
+			return "AI 모델을 찾을 수 없습니다. 설정에서 공급사와 모델을 확인해 주세요."
+		case code == 400 || code == 413 || code == 422:
+			return "AI 서비스가 요청을 처리하지 못했습니다. 메모 내용을 줄인 뒤 다시 시도해 주세요."
+		case code >= 500:
+			return "AI 서비스에 일시적인 문제가 있습니다. 잠시 후 다시 시도해 주세요."
+		case strings.Contains(strings.ToLower(api.Message), "incomplete"):
+			return "AI 응답이 중간에 끊겼습니다. 다시 시도해 주세요."
+		default:
+			return "AI 응답을 받지 못했습니다. 잠시 후 다시 시도해 주세요."
+		}
+	}
+
+	var path *fs.PathError
+	if errors.As(err, &path) && strings.TrimSpace(path.Path) == "" {
+		return "파일 경로를 먼저 선택해 주세요."
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		switch {
+		case inErrno(errno, errnoInUse):
+			return "파일이 다른 프로그램에서 열려 있습니다. 엑셀 등에서 파일을 닫은 뒤 다시 시도해 주세요."
+		case inErrno(errno, errnoDiskFull):
+			return "디스크 공간이 부족합니다. 공간을 확보한 뒤 다시 시도해 주세요."
+		case inErrno(errno, errnoBadName):
+			return "파일 또는 폴더 경로가 올바르지 않습니다. 경로를 다시 확인해 주세요."
+		case inErrno(errno, errnoNotReady):
+			return "드라이브 또는 네트워크 경로에 연결할 수 없습니다."
+		}
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist), strings.Contains(low, "cannot find the file"), strings.Contains(low, "cannot find the path"):
+		return "지정한 파일 또는 폴더를 찾을 수 없습니다."
+	case errors.Is(err, fs.ErrPermission), strings.Contains(low, "access is denied"), strings.Contains(low, "readonly database"):
+		return "파일 또는 폴더 접근 권한이 없습니다."
+	}
+
+	var certErr x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var invalidCert x509.CertificateInvalidError
+	if errors.As(err, &certErr) || errors.As(err, &hostErr) || errors.As(err, &invalidCert) || strings.Contains(low, "x509:") || strings.Contains(low, "tls:") {
+		return "보안 연결을 확인할 수 없습니다. 회사 네트워크 또는 프록시 설정을 확인해 주세요."
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "요청 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요."
+	}
+	var dnsErr *net.DNSError
+	var opErr *net.OpError
+	if errors.As(err, &dnsErr) || errors.As(err, &opErr) || errors.As(err, &netErr) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		containsAny(low, "no such host", "connection refused", "connection reset", "network is unreachable", "network unreachable", "network offline", "release download failed", "unexpected eof") {
+		return "네트워크 연결을 확인해 주세요."
+	}
+
+	// Package errors without exported sentinels, matched by their fixed text.
+	switch {
+	case containsAny(low, "invalid pocketbase url", "base url", "unsupported url scheme"):
+		return "서버 주소를 확인해 주세요."
+	case strings.Contains(low, "identity and password"):
+		return "이메일과 비밀번호를 입력해 주세요."
+	case strings.Contains(low, "template sha-256 mismatch"):
+		return "내려받은 템플릿이 원본과 일치하지 않습니다. 다시 시도해 주세요."
+	case containsAny(low, "invalid template extension", "template data is empty"):
+		return "개인 문서 또는 회사 엑셀 템플릿의 형식과 내용을 확인해 주세요."
+	case containsAny(low, "pbclient:", "invalid pull cursor", "incomplete full snapshot", "missing push acknowledgement", "invalid sync", "invalid remote conflict"):
+		return "동기화 서버의 응답을 확인할 수 없습니다. 서버 설정을 확인해 주세요."
+	case containsAny(low, "database is locked", "sqlite_busy", "database table is locked"):
+		return "데이터 파일을 다른 작업에서 사용 중입니다. 잠시 후 다시 시도해 주세요."
+	case containsAny(low, "file is not a database", "malformed", "invalid existing backup"):
+		return "데이터 파일이 손상되었을 수 있습니다. 백업 폴더를 확인해 주세요."
+	case containsAny(low, "disk is full", "sqlite_full"):
+		return "디스크 공간이 부족합니다. 공간을 확보한 뒤 다시 시도해 주세요."
+	case strings.Contains(low, "unsupported schema version"):
+		return "이 버전에서 열 수 없는 데이터 파일입니다. 프로그램을 최신 버전으로 업데이트해 주세요."
+	case strings.Contains(low, "invalid repository"):
+		return "GitHub 저장소는 owner/repo 형식으로 입력해 주세요."
+	case strings.Contains(low, "release asset unavailable"):
+		return "새 버전 정보를 찾을 수 없습니다. 저장소 주소를 확인해 주세요."
+	case strings.Contains(low, "incomplete release asset"):
+		return "업데이트 파일을 끝까지 내려받지 못했습니다. 다시 시도해 주세요."
+	case strings.Contains(low, "previous backup still exists"):
+		return "이전 업데이트 정리가 끝나지 않았습니다. 프로그램을 다시 시작한 뒤 시도해 주세요."
+	case strings.Contains(low, "before hire date"):
+		return "작성일이 입사일보다 앞섭니다. 설정에서 입사일을 확인해 주세요."
+	case strings.Contains(low, "output root directory is required"):
+		return "출력 폴더를 먼저 지정해 주세요."
+	case strings.Contains(low, "company template is required"):
+		return "회사 템플릿(.xlsx) 파일을 먼저 선택해 주세요."
+	case strings.Contains(low, "personal markdown is empty"):
+		return "개인 일지 내용이 비어 있습니다."
+	case strings.Contains(low, "path pattern"):
+		return "폴더 또는 파일 이름 규칙을 확인해 주세요."
+	case strings.Contains(low, "no free file name"):
+		return "같은 이름의 파일이 너무 많아 저장할 이름을 정하지 못했습니다."
+	case strings.Contains(low, "report sheet") && strings.Contains(low, "not found"), strings.Contains(low, "not found in workbook"):
+		return "템플릿에서 보고서 시트를 찾을 수 없습니다. 회사 템플릿을 확인해 주세요."
+	case strings.Contains(low, "xlsx: mapping"):
+		return "템플릿 칸 설정이 올바르지 않습니다. 회사 템플릿을 확인해 주세요."
+	case strings.Contains(low, "reopen validation"), strings.Contains(low, "stage 1"), strings.Contains(low, "stage-1"):
+		return "저장한 엑셀 파일 검증에 실패해 저장을 취소했습니다. 회사 템플릿을 확인해 주세요."
+	case containsAny(low, "zip:", "not a valid zip", "workbook.xml", "unsupported workbook", "template zip", "workbook rels", "sharedstrings", "relationship"):
+		return "올바른 엑셀(.xlsx) 파일이 아닙니다. 회사 템플릿 파일을 확인해 주세요."
+	case containsAny(low, "password", "encrypted"):
+		return "암호가 걸린 엑셀 파일은 사용할 수 없습니다."
+	case containsAny(low, "not valid json", "decode response", "decode company", "decode personal", "journal is empty", "no candidates", "no choices"):
+		return "AI 응답을 해석하지 못했습니다. 다시 시도하거나 오프라인 초안을 사용해 주세요."
+	case strings.Contains(low, "model is required"):
+		return "AI 모델 설정을 확인해 주세요."
+	case strings.Contains(low, "invalid credential size"), strings.Contains(low, "cryptunprotect"):
+		return "저장된 API 키를 읽을 수 없습니다. 설정에서 키를 다시 입력해 주세요."
+	case strings.Contains(low, "invalid recurrence"):
+		return "매주 반복은 요일을 하나 이상 선택해 주세요."
+	case strings.Contains(low, "expected hh:mm"), strings.Contains(low, "invalid work times"):
+		return "시간은 HH:MM 형식으로 입력해 주세요."
+	case strings.Contains(low, "provide a title and a due time"):
+		return "업무 제목과 접수 시각 이후의 기한을 입력해 주세요."
+	case strings.Contains(low, "unknown time zone"):
+		return "시간대 설정을 확인해 주세요."
+	}
+
+	var numErr *strconv.NumError
+	if errors.As(err, &numErr) {
+		return "숫자 형식이 올바르지 않습니다."
+	}
+	var timeErr *time.ParseError
+	if errors.As(err, &timeErr) {
+		return "날짜 또는 시간 형식이 올바르지 않습니다."
+	}
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return "데이터 형식이 올바르지 않습니다."
+	}
+	// A plain Korean sentence written elsewhere in this program.
+	if hasHangul(msg) && !strings.Contains(msg, ": ") {
+		return msg
+	}
+	return ""
+}
+
+func inErrno(e syscall.Errno, list []syscall.Errno) bool {
+	for _, v := range list {
+		if e == v {
+			return true
+		}
+	}
+	return false
+}
+
+func containsAny(s string, parts ...string) bool {
+	for _, p := range parts {
+		if strings.Contains(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasHangul(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Hangul, r) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	tableKO = map[string]string{"today": "오늘", "tomorrow": "내일", "issues": "이슈", "misc": "기타"}
+	fieldKO = map[string]string{"task": "업무 내용", "category": "업무 구분", "project": "프로젝트", "column_d": "시간대/상태", "note": "비고"}
+	fieldRe = regexp.MustCompile(`^([a-z]+)\[(\d+)\](?:\.([a-z_]+))?$`)
+	quoted  = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`)
+	cellRe  = regexp.MustCompile(`\b([A-Z]{1,3}[0-9]{1,7})\b`)
+)
+
+// fieldLabelKO turns "today[0].task" into "오늘 1행 업무 내용".
+func fieldLabelKO(f string) string {
+	if m := fieldRe.FindStringSubmatch(f); m != nil {
+		n, _ := strconv.Atoi(m[2])
+		label := tableKO[m[1]] + " " + strconv.Itoa(n+1) + "행"
+		if name, ok := fieldKO[m[3]]; ok {
+			label += " " + name
+		}
+		return label
+	}
+	if t, ok := tableKO[f]; ok {
+		return t
+	}
+	switch f {
+	case "overtime":
+		return "초과 근무"
+	case "dayNumber":
+		return "근무 일수"
+	case "carry":
+		return "전날 계획"
+	}
+	return ""
+}
+
+func quotes(s string) []string {
+	var out []string
+	for _, m := range quoted.FindAllStringSubmatch(s, -1) {
+		v, err := strconv.Unquote(`"` + m[1] + `"`)
+		if err != nil {
+			v = m[1]
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func nth(v []string, i int) string {
+	if i < len(v) {
+		return v[i]
+	}
+	return ""
+}
+
+var severityKO = map[string]string{dual.SeverityBlock: "차단", dual.SeverityWarn: "경고", dual.SeverityInfo: "참고"}
+
+// warningKO renders a review warning as one Korean line.
+func warningKO(w dual.Warning) string {
+	q := quotes(w.Message)
+	where := fieldLabelKO(w.Field)
+	at := ""
+	if where != "" {
+		at = where + ": "
+	}
+	var text string
+	switch w.Code {
+	case "privacy_leak":
+		text = fmt.Sprintf("개인 메모로 보이는 표현 ‘%s’이(가) 회사 보고서에 있습니다.", nth(q, 0))
+	case "enum_normalized":
+		text = fmt.Sprintf("‘%s’을(를) 템플릿 목록 값 ‘%s’(으)로 맞췄습니다.", nth(q, 0), nth(q, 1))
+	case "enum_mismatch":
+		text = fmt.Sprintf("‘%s’은(는) 템플릿 드롭다운에 없는 값이라 비웠습니다.", nth(q, 0))
+	case "slot_overflow":
+		text = "템플릿 행 수를 넘었습니다. 초과한 행은 저장할 때 제외됩니다."
+	case "carry_unverified":
+		text = fmt.Sprintf("‘%s’은(는) 어제 계획과 같지만 오늘 메모에 완료 근거가 없습니다.", nth(q, 0))
+	case "carry_unresolved":
+		text = fmt.Sprintf("어제 계획한 ‘%s’이(가) 오늘 보고서에 없습니다. 완료했는지 확인해 주세요.", nth(q, 0))
+	case "template_drift":
+		text = driftKO(w.Message)
+	case "no_template":
+		text = "회사 템플릿이 없어 드롭다운 값을 확인하지 못했습니다."
+	case "no_previous_journal":
+		text = "이전 일지를 찾지 못해 새 기록으로 시작합니다."
+	case "offline":
+		text = "AI 공급사가 설정되지 않아 오프라인 초안을 만들었습니다."
+	case "ai_personal_failed":
+		text = "AI 개인 일지 작성에 실패해 오프라인 초안을 사용했습니다."
+	case "ai_company_failed":
+		text = "AI 회사 보고서 작성에 실패해 오프라인 초안을 사용했습니다."
+	case "overtime_mismatch":
+		text = "초과 근무 기록이 맞지 않아 7번 항목을 자동 계산 값으로 바꿨습니다."
+	case "day_number_mismatch", "day_number_missing":
+		text = "일지에 적힌 근무 일수가 계산 값과 다릅니다. 확인해 주세요."
+	default:
+		text = "확인이 필요한 항목이 있습니다."
+	}
+	return "[" + severityKO[w.Severity] + "] " + at + text
+}
+
+// xlsxWarningKO renders a post-save workbook warning in Korean.
+func xlsxWarningKO(w xlsx.Warning) string {
+	table := tableKO[w.Table]
+	switch w.Code {
+	case "slot_overflow":
+		return fmt.Sprintf("[경고] %s 표의 행이 템플릿보다 많아 일부 행을 제외했습니다.", table)
+	case "formula_protected":
+		return fmt.Sprintf("[참고] 수식이 있는 셀(%s)은 그대로 두었습니다.", w.Cell)
+	case "empty_task":
+		return fmt.Sprintf("[참고] %s 표에 업무 내용이 빈 행이 있습니다(%s).", table, w.Cell)
+	}
+	return "[참고] 저장한 엑셀 파일에 확인할 항목이 있습니다."
+}
+
+var lookupKO = map[string]string{
+	ai.EnumCategory: "업무 구분",
+	ai.EnumProject:  "프로젝트",
+	ai.EnumColumnD:  "D열(시간대/상태)",
+	ai.EnumStaff:    "작성자",
+	"time_of_day":   "시간대",
+	"status":        "진행 상태",
+}
+
+// driftKO translates a template inspection note.
+func driftKO(s string) string {
+	q := quotes(s)
+	cells := cellRe.FindAllString(s, -1)
+	cell := nth(cells, 0)
+	switch {
+	case strings.HasPrefix(s, "protected cell"):
+		return fmt.Sprintf("보호할 셀(%s)에 템플릿 수식이 없습니다.", cell)
+	case strings.HasPrefix(s, "writable slot"):
+		return fmt.Sprintf("입력 칸(%s)에 수식이 있어 값을 쓰지 않습니다.", cell)
+	case strings.HasPrefix(s, "dateCell"):
+		return fmt.Sprintf("날짜 셀(%s)이 병합 영역의 첫 칸이 아닙니다.", cell)
+	case strings.HasPrefix(s, "misc cell"):
+		return fmt.Sprintf("기타 셀(%s)이 병합 영역의 첫 칸이 아닙니다.", cell)
+	case strings.HasPrefix(s, "lookup sheet"):
+		return fmt.Sprintf("목록 시트(%s)를 찾을 수 없습니다.", nth(q, 0))
+	case strings.HasPrefix(s, "lookup "):
+		key, _, _ := strings.Cut(strings.TrimPrefix(s, "lookup "), ":")
+		if name, ok := lookupKO[key]; ok {
+			return fmt.Sprintf("목록 시트에서 %s 값을 읽지 못했습니다.", name)
+		}
+		return "목록 시트의 값을 읽지 못했습니다."
+	case strings.HasPrefix(s, "validation list for"):
+		return fmt.Sprintf("드롭다운 목록(%s)이 목록 시트와 다릅니다.", cell)
+	case strings.HasPrefix(s, "validation "):
+		return "데이터 유효성 목록을 읽지 못했습니다."
+	case strings.HasPrefix(s, "no dropdown validation"):
+		return fmt.Sprintf("드롭다운이 없는 칸(%s)은 목록 시트 값을 사용합니다.", cell)
+	}
+	return "템플릿 구조가 예상과 다릅니다."
+}
+
+// sourceKO names where a draft came from.
+func sourceKO(s string) string {
+	if s == "ai" {
+		return "AI"
+	}
+	return "오프라인"
+}
+
+// levelKO translates a reasoning level such as "medium".
+func levelKO(level string) string {
+	switch strings.ToLower(level) {
+	case "minimal", "low":
+		return "낮음"
+	case "medium":
+		return "보통"
+	case "high":
+		return "높음"
+	}
+	return level
+}

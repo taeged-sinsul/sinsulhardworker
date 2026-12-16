@@ -1,0 +1,16 @@
+/dist/
+*.exe
+*.syso
+*.db
+*.db-*
+*.sqlite*
+*.xlsx
+*.log
+.env
+*.pem
+*.key
+server/pocketbase/pb_data/
+manifest.json*
+SHA256SUMS
+.idea/
+.vscode/

@@ -4,7 +4,6 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -146,11 +145,7 @@ func (p *page) preferences() {
 						p.warn(step("템플릿을 검사하지 못했습니다.", err))
 						return
 					}
-					msg := fmt.Sprintf("템플릿 정상 · 시트 %d개 · 드롭다운 %d개", len(info.Sheets), len(info.Validations))
-					if len(info.Drift) > 0 {
-						msg = fmt.Sprintf("템플릿 확인 필요 %d건 · %s", len(info.Drift), driftKO(info.Drift[0]))
-					}
-					p.message(msg)
+					p.message(templateSummaryKO(info))
 				}
 			})
 		})

@@ -51,10 +51,12 @@ type BlockMapping struct {
 }
 
 // LookupMapping locates an enum list on the lookup sheet by header text
-// (searched in HeaderRow) or by explicit column letter.
+// (Header or any alias, searched in HeaderRow) or by explicit column letter.
 type LookupMapping struct {
-	Header string `json:"header,omitempty"`
-	Col    string `json:"col,omitempty"`
+	Header   string   `json:"header,omitempty"`
+	Aliases  []string `json:"aliases,omitempty"`
+	Col      string   `json:"col,omitempty"`
+	Optional bool     `json:"optional,omitempty"` // a missing list is not reported as drift
 }
 
 // RowHeightOptions tune wrapped-row expansion:
@@ -67,46 +69,65 @@ type RowHeightOptions struct {
 }
 
 // TemplateMapping is the JSON-configurable description of a company template.
+//
+// With Detect "" (auto, the default) the mapping is a starting point: the
+// report sheet, header cells, numbered tables, misc block and clear ranges
+// are re-detected from the workbook itself (see ResolveMapping), so a
+// company template - even yesterday's filled report - works without
+// editing JSON. Detect "off" uses the mapping verbatim.
 type TemplateMapping struct {
 	Version         int                      `json:"version"`
+	Detect          string                   `json:"detect,omitempty"`
 	Sheet           string                   `json:"sheet"`
 	LookupSheet     string                   `json:"lookupSheet"`
 	LookupHeaderRow int                      `json:"lookupHeaderRow"`
 	DateCell        string                   `json:"dateCell"`
 	AuthorCell      string                   `json:"authorCell,omitempty"`
-	FormulaCells    []string                 `json:"formulaCells"`
+	WorkTypeCell    string                   `json:"workTypeCell,omitempty"` // written only when ReportData.WorkType is set
+	FormulaCells    []string                 `json:"formulaCells"`           // never written
 	Tables          map[string]TableMapping  `json:"tables"`
 	Misc            BlockMapping             `json:"misc"`
+	ClearRanges     []string                 `json:"clearRanges,omitempty"` // emptied before writing (besides table slots)
 	ColumnDMode     string                   `json:"columnDMode"`
 	Lookups         map[string]LookupMapping `json:"lookups"`
 	RowHeight       RowHeightOptions         `json:"rowHeight"`
 }
 
-// DefaultMapping is the generic 3-sheet daily report layout: report sheet,
-// lookup sheet and an untouched guide sheet.
+// Lookup keys besides the report fields and column-D modes.
+const (
+	LookupStaff    = "staff"
+	LookupWorkType = "work_type"
+)
+
+// DefaultMapping is the standard daily report layout: a report sheet with
+// date/author/department(formula)/work-type header cells on row 3, three
+// numbered tables (8/5/4 rows), a merged misc block, a lookup sheet whose
+// headers sit on row 2, and untouched example/guide sheets.
 func DefaultMapping() TemplateMapping {
-	cols := []ColumnBinding{{FieldCategory, "B"}, {FieldTask, "C"}, {FieldColumnD, "D"}, {FieldProject, "E"}, {FieldNote, "F"}}
+	cols := []ColumnBinding{{FieldProject, "B"}, {FieldTask, "C"}, {FieldColumnD, "D"}, {FieldNote, "E"}}
 	return TemplateMapping{
-		Version:         1,
-		Sheet:           "일일업무보고",
+		Version:         2,
+		Sheet:           "일일보고",
 		LookupSheet:     "목록",
-		LookupHeaderRow: 1,
-		DateCell:        "B3",
-		AuthorCell:      "F3",
+		LookupHeaderRow: 2,
+		DateCell:        "A3",
+		AuthorCell:      "C3",
+		WorkTypeCell:    "E3",
 		FormulaCells:    []string{"D3"},
 		Tables: map[string]TableMapping{
-			TableToday:    {StartRow: 6, Capacity: 8, IndexCol: "A", Columns: cols},
-			TableTomorrow: {StartRow: 16, Capacity: 5, IndexCol: "A", Columns: cols},
-			TableIssues:   {StartRow: 23, Capacity: 4, IndexCol: "A", Columns: []ColumnBinding{{FieldCategory, "B"}, {FieldTask, "C"}, {FieldProject, "E"}, {FieldNote, "F"}}},
+			TableToday:    {StartRow: 7, Capacity: 8, IndexCol: "A", Columns: cols},
+			TableTomorrow: {StartRow: 18, Capacity: 5, IndexCol: "A", Columns: cols},
+			TableIssues:   {StartRow: 26, Capacity: 4, IndexCol: "A", Columns: []ColumnBinding{{FieldProject, "B"}, {FieldTask, "C"}, {FieldCategory, "D"}, {FieldNote, "E"}}},
 		},
-		Misc:        BlockMapping{Cell: "A29", Capacity: 1},
+		Misc:        BlockMapping{Cell: "A32", Capacity: 1},
 		ColumnDMode: ColumnDTimeOfDay,
 		Lookups: map[string]LookupMapping{
-			"staff":          {Header: "작성자"},
-			FieldCategory:    {Header: "업무구분"},
-			FieldProject:     {Header: "프로젝트"},
-			ColumnDTimeOfDay: {Header: "시간대"},
-			ColumnDStatus:    {Header: "진행상태"},
+			LookupStaff:      {Header: "이름", Aliases: []string{"작성자", "성명", "담당자"}},
+			FieldCategory:    {Header: "구분", Aliases: []string{"업무구분", "분류", "유형"}},
+			FieldProject:     {Header: "사업명", Aliases: []string{"프로젝트", "사업", "과제"}},
+			ColumnDTimeOfDay: {Header: "시간", Aliases: []string{"시간대"}},
+			ColumnDStatus:    {Header: "상태", Aliases: []string{"진행상태", "진행 상태"}},
+			LookupWorkType:   {Header: "근무", Aliases: []string{"근무형태"}, Optional: true},
 		},
 	}
 }
@@ -147,6 +168,16 @@ func (m TemplateMapping) Validate() error {
 	if m.Sheet == "" {
 		return fmt.Errorf("xlsx: mapping: sheet is required")
 	}
+	switch m.Detect {
+	case DetectAuto, DetectOff:
+	default:
+		return fmt.Errorf("xlsx: mapping: unknown detect mode %q", m.Detect)
+	}
+	for _, rg := range m.ClearRanges {
+		if _, _, _, _, ok := parseRange(rg); !ok {
+			return fmt.Errorf("xlsx: mapping: invalid clear range %q", rg)
+		}
+	}
 	switch m.ColumnDMode {
 	case "", ColumnDTimeOfDay, ColumnDStatus:
 	default:
@@ -181,6 +212,11 @@ func (m TemplateMapping) Validate() error {
 	}
 	if m.AuthorCell != "" {
 		if err := claim(m.AuthorCell, "authorCell"); err != nil {
+			return err
+		}
+	}
+	if m.WorkTypeCell != "" {
+		if err := claim(m.WorkTypeCell, "workTypeCell"); err != nil {
 			return err
 		}
 	}

@@ -28,9 +28,30 @@ type TemplateInfo struct {
 	Enums        map[string][]string `json:"enums"`   // report field -> allowed values
 	Date1904     bool                `json:"date1904"`
 	Drift        []string            `json:"drift,omitempty"`
+
+	// Mapping is the resolved mapping (detected sheet, cells and tables) that
+	// Patch will use for this workbook; Detected is true when the table
+	// layout came from the sheet rather than the mapping's defaults.
+	Mapping  TemplateMapping `json:"mapping"`
+	Detected bool            `json:"detected"`
 }
 
-// InspectTemplate inspects the template at path using DefaultMapping.
+// MiscRange returns the misc block as "A32:E32" (or the single cell).
+func (info *TemplateInfo) MiscRange() string {
+	cell := strings.ToUpper(info.Mapping.Misc.Cell)
+	if cell == "" {
+		return ""
+	}
+	for _, mr := range info.Merges[info.Mapping.Sheet] {
+		if strings.HasPrefix(mr, cell+":") {
+			return mr
+		}
+	}
+	return cell
+}
+
+// InspectTemplate inspects the template at path using DefaultMapping with
+// layout auto-detection.
 func InspectTemplate(path string) (*TemplateInfo, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -63,8 +84,10 @@ func Inspect(template []byte, m TemplateMapping) (*TemplateInfo, error) {
 			info.Merges[s] = append(info.Merges[s], mc.GetStartAxis()+":"+mc.GetEndAxis())
 		}
 	}
-	if idx, _ := f.GetSheetIndex(m.Sheet); idx < 0 {
-		return info, fmt.Errorf("xlsx: report sheet %q not found (sheets: %s)", m.Sheet, strings.Join(info.Sheets, ", "))
+	m, info.Detected, err = resolveMapping(f, m)
+	info.Mapping = m
+	if err != nil {
+		return info, err
 	}
 
 	// Formula cells on the report sheet.
@@ -113,7 +136,9 @@ func Inspect(template []byte, m TemplateMapping) (*TemplateInfo, error) {
 			for key, lk := range m.Lookups {
 				vals, err := readLookup(f, m.LookupSheet, m.LookupHeaderRow, lk)
 				if err != nil {
-					drift("lookup %s: %v", key, err)
+					if !lk.Optional {
+						drift("lookup %s: %v", key, err)
+					}
 					continue
 				}
 				info.Lookups[key] = vals
@@ -121,25 +146,30 @@ func Inspect(template []byte, m TemplateMapping) (*TemplateInfo, error) {
 		}
 	}
 
-	// Data validations on the report sheet.
+	// Data validations on the report sheet (classic and x14 extLst ones).
+	// An unreadable list is reported as drift, never fatal.
 	dvs, err := f.GetDataValidations(m.Sheet)
 	if err != nil {
-		return nil, err
+		drift("validation list: %v", err)
 	}
 	for _, dv := range dvs {
-		vi := ValidationInfo{Sqref: dv.Sqref, Type: dv.Type, Formula1: dv.Formula1}
+		if dv == nil {
+			continue
+		}
+		vi := ValidationInfo{Sqref: dv.Sqref, Type: dv.Type, Formula1: cleanListFormula(dv.Formula1)}
 		if dv.Type == "list" {
-			vi.Values, err = resolveList(f, m.Sheet, dv.Formula1)
-			if err != nil {
-				drift("validation %s: %v", dv.Sqref, err)
+			var lerr error
+			if vi.Values, lerr = resolveList(f, m.Sheet, dv.Formula1); lerr != nil {
+				drift("validation %s: %v", dv.Sqref, lerr)
 			}
 		}
 		info.Validations = append(info.Validations, vi)
 	}
 
-	// Enums per bound field: prefer the live validation list, else the lookup.
+	// Enums per bound field: prefer the live validation list, else the
+	// lookup. The first slot is taken in report order (today first).
 	fields := map[string]string{} // field -> first slot cell
-	for _, name := range sortedTables(m) {
+	for _, name := range orderedTables(m) {
 		t := m.Tables[name]
 		for _, c := range t.Columns {
 			if _, ok := fields[c.Field]; !ok && t.Capacity > 0 {
@@ -188,6 +218,23 @@ func sortedTables(m TemplateMapping) []string {
 	return names
 }
 
+// orderedTables lists table names in report order (today, tomorrow,
+// issues), then any custom tables alphabetically.
+func orderedTables(m TemplateMapping) []string {
+	var names []string
+	for _, n := range []string{TableToday, TableTomorrow, TableIssues} {
+		if _, ok := m.Tables[n]; ok {
+			names = append(names, n)
+		}
+	}
+	for _, n := range sortedTables(m) {
+		if n != TableToday && n != TableTomorrow && n != TableIssues {
+			names = append(names, n)
+		}
+	}
+	return names
+}
+
 func writableCells(m TemplateMapping) map[string]bool {
 	out := map[string]bool{}
 	for _, t := range m.Tables {
@@ -197,7 +244,7 @@ func writableCells(m TemplateMapping) map[string]bool {
 			}
 		}
 	}
-	for _, c := range []string{m.DateCell, m.AuthorCell, m.Misc.Cell} {
+	for _, c := range []string{m.DateCell, m.AuthorCell, m.WorkTypeCell, m.Misc.Cell} {
 		if c != "" {
 			out[strings.ToUpper(c)] = true
 		}
@@ -219,7 +266,7 @@ func readLookup(f *excelize.File, sheet string, headerRow int, lk LookupMapping)
 			return nil, fmt.Errorf("header row %d missing", headerRow)
 		}
 		for i, h := range rows[headerRow-1] {
-			if strings.TrimSpace(h) == lk.Header {
+			if matchesLookup(h, lk) {
 				col, _ = excelize.ColumnNumberToName(i + 1)
 				break
 			}
@@ -245,7 +292,7 @@ func readLookup(f *excelize.File, sheet string, headerRow int, lk LookupMapping)
 // resolveList turns a list validation formula into values: an inline
 // "a,b,c" list, a (possibly quoted) sheet range, or a defined name.
 func resolveList(f *excelize.File, sheet, formula string) ([]string, error) {
-	fx := strings.TrimPrefix(strings.TrimSpace(formula), "=")
+	fx := cleanListFormula(formula)
 	if strings.HasPrefix(fx, `"`) && strings.HasSuffix(fx, `"`) && len(fx) >= 2 {
 		var out []string
 		for _, p := range strings.Split(strings.ReplaceAll(fx[1:len(fx)-1], `""`, `"`), ",") {
@@ -269,10 +316,23 @@ func resolveList(f *excelize.File, sheet, formula string) ([]string, error) {
 		target = strings.ReplaceAll(target, "''", "'")
 		fx = fx[i+1:]
 	}
+	if !sheetExists(f, target) {
+		return nil, fmt.Errorf("list source sheet %q not found", target)
+	}
 	fx = strings.ReplaceAll(fx, "$", "")
 	parts := strings.Split(fx, ":")
 	if len(parts) == 1 {
 		parts = append(parts, parts[0])
+	}
+	// Whole-column references ("C:C") span the used rows of the source.
+	if c1, e1 := excelize.ColumnNameToNumber(parts[0]); e1 == nil {
+		if c2, e2 := excelize.ColumnNameToNumber(parts[1]); e2 == nil {
+			rows, err := f.GetRows(target)
+			if err != nil {
+				return nil, err
+			}
+			parts = []string{cellName(c1, 1), cellName(c2, max(len(rows), 1))}
+		}
 	}
 	c1, r1, err := excelize.CellNameToCoordinates(parts[0])
 	if err != nil {

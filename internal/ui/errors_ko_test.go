@@ -147,6 +147,26 @@ func TestWarningsKO(t *testing.T) {
 	}
 }
 
+func TestTemplateSummaryKO(t *testing.T) {
+	m := xlsx.DefaultMapping()
+	info := &xlsx.TemplateInfo{
+		Mapping:     m,
+		Merges:      map[string][]string{m.Sheet: {"A1:E1", "A32:E32"}},
+		Enums:       map[string][]string{xlsx.FieldProject: {"사업가", "사업나", "기타"}},
+		Validations: make([]xlsx.ValidationInfo, 6),
+	}
+	got := templateSummaryKO(info)
+	for _, want := range []string{"템플릿 정상", "시트 '일일보고'", "오늘/내일/이슈 8 / 5 / 4칸", "기타 A32:E32", "날짜 A3, 작성자 C3", "프로젝트 목록 3개", "드롭다운 6개"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("summary %q lacks %q", got, want)
+		}
+	}
+	info.Drift = []string{"protected cell D3 has no formula in the template"}
+	if got := templateSummaryKO(info); !strings.HasPrefix(got, "템플릿 확인 필요 1건 · 보호할 셀(D3)") || !strings.Contains(got, "8 / 5 / 4칸") {
+		t.Fatal(got)
+	}
+}
+
 func TestIntegrationErrorsKO(t *testing.T) {
 	for _, tc := range []struct {
 		path   string

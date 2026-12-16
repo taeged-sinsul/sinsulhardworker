@@ -254,7 +254,8 @@ func TestDesktopReport(t *testing.T) {
 	f, err := excelize.OpenFile(record.CompanyPath)
 	check(t, err)
 	defer f.Close()
-	task, err := f.GetCellValue(xlsx.DefaultMapping().Sheet, "C6")
+	dm := xlsx.DefaultMapping()
+	task, err := f.GetCellValue(dm.Sheet, fmt.Sprintf("C%d", dm.Tables[xlsx.TableToday].StartRow))
 	check(t, err)
 	if task != "Edited task" {
 		t.Fatalf("edited cell = %q", task)

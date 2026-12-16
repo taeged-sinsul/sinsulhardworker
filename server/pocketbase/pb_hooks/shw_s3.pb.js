@@ -580,7 +580,10 @@ function __shwS3ApiHandler(e) {
         if (sha) {
             h.set("X-SHW-SHA256", sha)
         }
-        const f = $os.open(p)
+        // my-pocketbase v0.40.6 BindOS has no `$os.open` (only openRoot /
+        // openInRoot); os.OpenInRoot(dir, name) opens read-only and also
+        // refuses any path that escapes the bucket directory.
+        const f = typeof $os.openInRoot === "function" ? $os.openInRoot(bucketRoot(bucket), key) : $os.open(p)
         try {
             return e.stream(200, rec.getString("content_type") || "application/octet-stream", f)
         } finally {

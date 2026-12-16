@@ -16,10 +16,11 @@ type Row map[string]string
 
 // ReportData is the content written into the template.
 type ReportData struct {
-	Date   time.Time
-	Author string // written to AuthorCell when non-empty
-	Tables map[string][]Row
-	Misc   []string // joined with newlines into the misc block
+	Date     time.Time
+	Author   string // written to AuthorCell when non-empty
+	WorkType string // written to WorkTypeCell when non-empty (else the template value is kept)
+	Tables   map[string][]Row
+	Misc     []string // joined with newlines into the misc block
 }
 
 // PatchOptions configure the strict writer.
@@ -46,6 +47,8 @@ type PatchResult struct {
 	RowHeights map[int]float64   // rows whose height was raised
 	DateSerial int
 	Compact    CompactStats
+	Mapping    TemplateMapping // the resolved mapping actually used
+	Cleared    []string        // cells whose previous content was removed
 }
 
 // ExcelDateSerial converts a calendar date into an Excel serial for the
@@ -88,21 +91,21 @@ func CleanText(s string) string {
 	}, s)
 }
 
-// Patch writes data into a pristine copy of template with the strict
-// two-stage writer and returns the reopen-validated workbook bytes.
+// Patch writes data into a copy of template with the strict two-stage
+// writer and returns the reopen-validated workbook bytes. The template may
+// be a previously filled report: the layout is resolved from the workbook
+// (see ResolveMapping) and every table slot, clear range and the misc block
+// is emptied before today's values are written.
 func Patch(template []byte, m TemplateMapping, data ReportData, opts PatchOptions) (*PatchResult, error) {
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
 	f, err := excelize.OpenReader(bytes.NewReader(template))
 	if err != nil {
 		return nil, fmt.Errorf("xlsx: open template: %w", err)
 	}
 	defer f.Close()
-	if idx, _ := f.GetSheetIndex(m.Sheet); idx < 0 {
-		return nil, fmt.Errorf("xlsx: report sheet %q not found", m.Sheet)
+	if m, _, err = resolveMapping(f, m); err != nil {
+		return nil, err
 	}
-	res := &PatchResult{Written: map[string]string{}, RowHeights: map[int]float64{}}
+	res := &PatchResult{Written: map[string]string{}, RowHeights: map[int]float64{}, Mapping: m}
 	warn := func(w Warning) { res.Warnings = append(res.Warnings, w) }
 
 	// Snapshot protected formulas for post-write verification.
@@ -130,21 +133,23 @@ func Patch(template []byte, m TemplateMapping, data ReportData, opts PatchOption
 		return f.SetCellStr(m.Sheet, cell, value)
 	}
 
-	// 1. Clear every writable slot (superseded text is purged in stage 2).
-	for _, name := range sortedTables(m) {
-		t := m.Tables[name]
-		for r := 0; r < t.Capacity; r++ {
-			for _, c := range t.Columns {
-				if err := set(fmt.Sprintf("%s%d", c.Col, t.StartRow+r), ""); err != nil {
-					return nil, err
-				}
-			}
+	// 1. Clear every table slot, clear range and the misc block (superseded
+	// text is purged from sharedStrings in stage 2). Formulas are kept.
+	for _, cell := range clearCells(m) {
+		if isFormula(cell) {
+			continue
 		}
-	}
-	if m.Misc.Cell != "" {
-		if err := set(m.Misc.Cell, ""); err != nil {
+		v, err := f.GetCellValue(m.Sheet, cell, excelize.Options{RawCellValue: true})
+		if err != nil {
 			return nil, err
 		}
+		if v == "" {
+			continue
+		}
+		if err := f.SetCellValue(m.Sheet, cell, nil); err != nil {
+			return nil, err
+		}
+		res.Cleared = append(res.Cleared, cell)
 	}
 
 	// 2. Header date as a numeric serial: the cell keeps its date style.
@@ -162,6 +167,11 @@ func Patch(template []byte, m TemplateMapping, data ReportData, opts PatchOption
 			return nil, err
 		}
 	}
+	if m.WorkTypeCell != "" && data.WorkType != "" {
+		if err := set(m.WorkTypeCell, CleanText(data.WorkType)); err != nil {
+			return nil, err
+		}
+	}
 
 	// 3. Tables.
 	measurer := opts.Measurer
@@ -172,7 +182,7 @@ func Patch(template []byte, m TemplateMapping, data ReportData, opts PatchOption
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range sortedTables(m) {
+	for _, name := range orderedTables(m) {
 		t := m.Tables[name]
 		rows := data.Tables[name]
 		if len(rows) > t.Capacity {
@@ -385,6 +395,14 @@ func verify(out []byte, m TemplateMapping, res *PatchResult, formulas map[string
 		got, err := f.GetCellValue(m.Sheet, cell, excelize.Options{RawCellValue: true})
 		if err != nil || got != want {
 			return fmt.Errorf("xlsx: reopen validation: %s = %q, want %q", cell, got, want)
+		}
+	}
+	for _, cell := range res.Cleared {
+		if _, written := res.Written[cell]; written {
+			continue
+		}
+		if got, _ := f.GetCellValue(m.Sheet, cell, excelize.Options{RawCellValue: true}); got != "" {
+			return fmt.Errorf("xlsx: reopen validation: cleared cell %s still holds %q", cell, got)
 		}
 	}
 	if res.DateSerial != 0 {

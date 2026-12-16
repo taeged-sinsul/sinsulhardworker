@@ -17,6 +17,11 @@ import (
 
 // Synthetic fixture only: generic labels, no real company or person data.
 const (
+	legacySheet = "일일업무보고" // alternative layout: labels left of inputs, rows 6..13 / 16..20 / 23..26
+	stdSheet    = "일일보고"   // standard layout: labels above inputs, rows 7..14 / 18..22 / 26..29
+)
+
+const (
 	oldSecret1 = "OLD-SECRET-TASK-ALPHA"
 	oldSecret2 = "이전보고서비밀메모"
 	oldAuthor  = "이전작성자"
@@ -40,7 +45,7 @@ func buildTemplate(t *testing.T, o fixtureOpts) []byte {
 	t.Helper()
 	f := excelize.NewFile()
 	defer f.Close()
-	const s = "일일업무보고"
+	const s = legacySheet
 	must(t, f.SetSheetName("Sheet1", s))
 	_, err := f.NewSheet("목록")
 	must(t, err)
@@ -234,7 +239,10 @@ func TestPatchStrictPreservation(t *testing.T) {
 	f, err := excelize.OpenReader(bytes.NewReader(res.Data))
 	must(t, err)
 	defer f.Close()
-	s := m.Sheet
+	s := res.Mapping.Sheet
+	if s != legacySheet {
+		t.Fatalf("resolved sheet %q", s)
+	}
 	if fx, _ := f.GetCellFormula(s, "D3"); fx != `TEXT(B3,"aaa")` {
 		t.Fatalf("formula changed: %q", fx)
 	}
@@ -364,10 +372,10 @@ func TestPatchDate1904AndNoSharedStringsTemplate(t *testing.T) {
 	f, err := excelize.OpenReader(bytes.NewReader(res.Data))
 	must(t, err)
 	defer f.Close()
-	if v, _ := f.GetCellValue(m.Sheet, "C6"); v != "API 응답 캐시 적용" {
+	if v, _ := f.GetCellValue(legacySheet, "C6"); v != "API 응답 캐시 적용" {
 		t.Fatalf("C6 = %q", v)
 	}
-	if v, _ := f.GetCellValue(m.Sheet, "B3"); v != "2026-12-16" {
+	if v, _ := f.GetCellValue(legacySheet, "B3"); v != "2026-12-16" {
 		t.Fatalf("formatted 1904 date %q", v)
 	}
 }
@@ -395,9 +403,9 @@ func TestRowHeightExpansion(t *testing.T) {
 	f, err := excelize.OpenReader(bytes.NewReader(res.Data))
 	must(t, err)
 	defer f.Close()
-	h6, _ := f.GetRowHeight(m.Sheet, 6)
-	h7, _ := f.GetRowHeight(m.Sheet, 7)
-	h31, _ := f.GetRowHeight(m.Sheet, 31)
+	h6, _ := f.GetRowHeight(legacySheet, 6)
+	h7, _ := f.GetRowHeight(legacySheet, 7)
+	h31, _ := f.GetRowHeight(legacySheet, 31)
 	if h6 <= 30 || h7 != 15 {
 		t.Fatalf("row heights 6=%v 7=%v", h6, h7)
 	}
@@ -493,7 +501,15 @@ func TestInspectTemplate(t *testing.T) {
 	if !strings.Contains(drift, `"과제명" not found`) || !strings.Contains(drift, "F2 has no formula") {
 		t.Fatalf("drift %v", info.Drift)
 	}
+	// A missing mapped sheet falls back to a generic report sheet name...
 	m.Sheet = "없는시트"
+	info, err = Inspect(tpl, m)
+	must(t, err)
+	if info.Mapping.Sheet != legacySheet || !info.Detected {
+		t.Fatalf("fallback sheet %q detected=%v", info.Mapping.Sheet, info.Detected)
+	}
+	// ...but with detection off it is an error, never a guess.
+	m.Detect = DetectOff
 	if _, err := Inspect(tpl, m); err == nil {
 		t.Fatal("expected missing sheet error")
 	}
@@ -574,14 +590,24 @@ func TestMappingValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := DefaultMapping()
-	m.FormulaCells = []string{"C6"}
+	m.FormulaCells = []string{"C7"}
 	if err := m.Validate(); err == nil {
 		t.Fatal("expected protected-cell conflict")
 	}
 	m = DefaultMapping()
-	m.Misc.Cell = "B3"
+	m.Misc.Cell = "A3"
 	if err := m.Validate(); err == nil {
 		t.Fatal("expected overlap error")
+	}
+	m = DefaultMapping()
+	m.ClearRanges = []string{"B7:"}
+	if err := m.Validate(); err == nil {
+		t.Fatal("expected bad clear range error")
+	}
+	m = DefaultMapping()
+	m.Detect = "guess"
+	if err := m.Validate(); err == nil {
+		t.Fatal("expected bad detect mode error")
 	}
 	m, err := ParseMapping([]byte(`{"columnDMode":"status","tables":{"today":{"startRow":6,"capacity":6,"indexCol":"A","columns":[{"field":"task","col":"C"}]}}}`))
 	must(t, err)

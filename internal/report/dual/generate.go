@@ -153,6 +153,8 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 			return nil, err
 		}
 		d.TemplateInfo = info
+		// Slots, enums and export use the layout detected from the workbook.
+		d.Mapping = info.Mapping
 		for field, vals := range info.Enums {
 			d.Enums[field] = vals
 		}
@@ -367,8 +369,14 @@ func (g *Generator) Recheck(d *DualDraft) {
 		rows *[]ai.ReportRow
 	}{{xlsx.TableToday, &d.Company.Today}, {xlsx.TableTomorrow, &d.Company.Tomorrow}, {xlsx.TableIssues, &d.Company.Issues}}
 
-	// Enum normalization.
+	// Enum normalization, only for fields the table's template columns bind
+	// (e.g. a category dropdown that exists only in the issues table).
 	for _, t := range tables {
+		bound := map[string]bool{}
+		tm, mapped := d.Mapping.Tables[t.name]
+		for _, c := range tm.Columns {
+			bound[c.Field] = true
+		}
 		for i := range *t.rows {
 			row := &(*t.rows)[i]
 			for _, f := range []struct {
@@ -376,7 +384,7 @@ func (g *Generator) Recheck(d *DualDraft) {
 				val *string
 			}{{ai.EnumCategory, &row.Category}, {ai.EnumProject, &row.Project}, {ai.EnumColumnD, &row.ColumnD}} {
 				enum := d.Enums[f.key]
-				if *f.val == "" || len(enum) == 0 {
+				if *f.val == "" || len(enum) == 0 || mapped && !bound[f.key] {
 					continue
 				}
 				if fixed, ok := matchEnum(*f.val, enum); ok {

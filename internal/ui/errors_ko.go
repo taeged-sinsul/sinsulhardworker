@@ -497,6 +497,38 @@ var lookupKO = map[string]string{
 	ai.EnumStaff:    "작성자",
 	"time_of_day":   "시간대",
 	"status":        "진행 상태",
+	"work_type":     "근무 형태",
+}
+
+// templateSummaryKO describes an inspected company template, e.g.
+// "템플릿 정상 · 시트 '일일보고' · 오늘/내일/이슈 8 / 5 / 4칸 · 기타 A32:E32 · ...".
+func templateSummaryKO(info *xlsx.TemplateInfo) string {
+	m := info.Mapping
+	parts := []string{
+		fmt.Sprintf("시트 '%s'", m.Sheet),
+		fmt.Sprintf("오늘/내일/이슈 %d / %d / %d칸", m.Capacity(xlsx.TableToday), m.Capacity(xlsx.TableTomorrow), m.Capacity(xlsx.TableIssues)),
+	}
+	if r := info.MiscRange(); r != "" {
+		parts = append(parts, "기타 "+r)
+	}
+	var head []string
+	for _, c := range []struct{ cell, name string }{{m.DateCell, "날짜"}, {m.AuthorCell, "작성자"}} {
+		if c.cell != "" {
+			head = append(head, c.name+" "+strings.ToUpper(c.cell))
+		}
+	}
+	if len(head) > 0 {
+		parts = append(parts, strings.Join(head, ", "))
+	}
+	if n := len(info.Enums[xlsx.FieldProject]); n > 0 {
+		parts = append(parts, fmt.Sprintf("프로젝트 목록 %d개", n))
+	}
+	parts = append(parts, fmt.Sprintf("드롭다운 %d개", len(info.Validations)))
+	summary := strings.Join(parts, " · ")
+	if len(info.Drift) > 0 {
+		return fmt.Sprintf("템플릿 확인 필요 %d건 · %s · %s", len(info.Drift), driftKO(info.Drift[0]), summary)
+	}
+	return "템플릿 정상 · " + summary
 }
 
 // driftKO translates a template inspection note.

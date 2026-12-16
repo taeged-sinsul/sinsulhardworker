@@ -7,24 +7,74 @@ PocketBase(v0.40.x) 스키마와 훅입니다.
 모든 비밀 값은 서버 환경 변수로, 감시 대상 URL·키워드·프로젝트 등은 PocketBase 컬렉션 데이터로만 설정하세요.
 아래에서 `<pb-host>` 는 동기화 전용 PocketBase 인스턴스(예: `pb-2`)의 실제 호스트명으로 바꿔 읽으면 됩니다.
 
-## 0. 배포 파일 (정확히 6개)
+## 0. 배포 파일
 
 | 파일 | 역할 |
 | --- | --- |
-| `pb_migrations/1765900000_shw_init.js` | 동기화용 `shw_*` 컬렉션 9개 생성 (멱등, down 지원) |
-| `pb_migrations/1765910000_shw_phase3.js` | 활동 로그·S3 인덱스·감시·관리 파일 컬렉션 6개 + `shw_user_keys.flow_api_key`(숨김) 추가 (멱등, down 지원) |
+| `pb_hooks/shw_schema.pb.js` | **웹 콘솔용 스키마 초기화 훅** — 서버 시작(`onBootstrap`) 시 + 수동 `POST /api/shw/admin/init-schema`(슈퍼유저) 로 아래 두 마이그레이션과 **완전히 동일한** `shw_*` 컬렉션 15개 + `flow_api_key` 생성, `users.createRule = null` 잠금 (멱등) |
+| `pb_migrations/1765900000_shw_init.js` | (SSH 설치용) 동기화용 `shw_*` 컬렉션 9개 생성 (멱등, down 지원) |
+| `pb_migrations/1765910000_shw_phase3.js` | (SSH 설치용) 활동 로그·S3 인덱스·감시·관리 파일 컬렉션 6개 + `shw_user_keys.flow_api_key`(숨김) 추가 (멱등, down 지원) |
 | `pb_hooks/shw_sync.pb.js` | `/api/shw/*` 동기화 API + 스냅샷 보관 개수 정리 |
 | `pb_hooks/shw_s3.pb.js` | S3 브리지(업로드/목록/다운로드) + 활동 로그 API |
 | `pb_hooks/shw_watchers.pb.js` | 15분 주기 감시 cron + 신호(signal) API |
 | `pb_hooks/shw_flow.pb.js` | 범용 Flow REST API 커넥터 (상태/항목 조회/게시) |
 
-훅 파일 4개는 각각 **완전히 독립(self-contained)** 되어 있습니다. PocketBase JSVM은 라우트/cron 핸들러마다
+스키마는 **`shw_schema.pb.js` 훅(웹 콘솔, SSH 불필요)** 또는 **`pb_migrations/*.js` 2개(SSH)** 중 하나로 만듭니다.
+둘 다 멱등이고 결과가 동일하므로 함께 있어도 안전합니다 (훅이 bootstrap 직후 먼저 만들고, 이후 `serve` 의 마이그레이션은 "이미 존재"로 건너뜀).
+
+훅 파일 5개는 각각 **완전히 독립(self-contained)** 되어 있습니다. PocketBase JSVM은 라우트/cron/이벤트 핸들러마다
 별도 VM 프로그램으로 실행하므로, 모든 헬퍼 함수가 핸들러 함수 안에 들어 있습니다.
 따라서 관리자 UI의 **Functions** 워크벤치에서 파일 단위로 업로드/편집/활성화할 수 있습니다.
 
-## 1. 설치
+## 1. 설치 — 방법 A: 웹 콘솔만 사용 (SSH 불필요, 권장)
 
-1. 파일을 인스턴스의 `pb_migrations/`, `pb_hooks/` 에 복사합니다.
+`pb_migrations/` 는 관리자 UI에서 올릴 수 없으므로, 스키마는 `shw_schema.pb.js` 훅이 대신 만듭니다.
+
+1. `https://<pb-host>/_/` 에 슈퍼유저로 로그인 → **Functions** 워크벤치를 엽니다.
+2. 아래 5개 파일을 **이 이름 그대로** 새 함수로 만들고(내용 붙여넣기) 저장·활성화합니다.
+   `shw_schema.pb.js` 를 가장 먼저 추가하는 것을 권장합니다.
+
+   | 순서 | 파일명 | 내용 |
+   | --- | --- | --- |
+   | 1 | `shw_schema.pb.js` | `pb_hooks/shw_schema.pb.js` 전체 |
+   | 2 | `shw_sync.pb.js` | `pb_hooks/shw_sync.pb.js` 전체 |
+   | 3 | `shw_s3.pb.js` | `pb_hooks/shw_s3.pb.js` 전체 |
+   | 4 | `shw_watchers.pb.js` | `pb_hooks/shw_watchers.pb.js` 전체 |
+   | 5 | `shw_flow.pb.js` | `pb_hooks/shw_flow.pb.js` 전체 |
+
+3. **저장 및 반영**(또는 인스턴스 재시작)합니다. 서버가 시작될 때(`onBootstrap`, DB 초기화 직후·HTTP 리스너가 열리기 **전**)
+   훅이 다음을 수행합니다. 재시작 없이 바로 실행하려면 Functions 화면의 **테스트 요청**에서
+   `POST /api/shw/admin/init-schema` 를 보내면 됩니다 (슈퍼유저 전용, 결과 JSON `{ ok, created, existing, updated, failed, total, details }`).
+   - 없는 `shw_*` 컬렉션만 생성 (15개, 필드·보호 파일·고유 인덱스·API 규칙이 마이그레이션과 동일)
+   - `shw_user_keys` 에 숨김 필드 `flow_api_key` 가 없으면 추가
+   - `users` 컬렉션 **Create rule** 을 `null`(Superusers only)로 잠금 → 외부 회원가입 차단
+     (매 시작 시 확인. 회원가입을 일부러 열어 두려면 파일 안의 `ENFORCE_USERS_CREATE_LOCK` 를 `false` 로)
+   - 이미 존재하는 컬렉션은 **절대 수정하지 않음** (스키마가 다르면 `WARN` 로그만 남김)
+4. Functions 화면의 **출력**(Hooks Logs) 탭에서 결과를 확인합니다
+   (같은 요약이 **Logs** 화면에도 `component = shw_schema` 로 남습니다).
+
+   ```text
+   [shw_schema] start (mode=bootstrap)
+   [shw_schema] created collection shw_devices
+   ...
+   [shw_schema] done: ok=true created=15 existing=0 updated=2 failed=0 (shw_* collections present: 15/15) | ...
+   ```
+
+   이후 재시작에서는 `ok=true created=0 existing=15 updated=0 failed=0` 과
+   `schema already up to date.` 가 출력됩니다.
+   `failed=` 가 0이 아니면 `ERROR:` 줄(또는 테스트 요청 응답의 `details.errors`)의 사유를 확인하고 다시 실행하면 됩니다 (멱등).
+5. **Collections** 화면에 `shw_*` 15개가 보이는지, `curl -s https://<pb-host>/api/shw/health` 가
+   `{"ok":true,...}` 를 반환하는지 확인합니다.
+6. (선택) 스키마가 만들어진 뒤에는 `shw_schema.pb.js` 를 비활성화/삭제해도 됩니다. 다시 켜도 아무것도 바꾸지 않습니다.
+
+> PocketBase JSVM 은 `onServe` 를 JS 에 **노출하지 않습니다** (`plugins/jsvm/binds.go` 의
+> `excludeHooks := []string{"OnServe"}`). 그래서 훅은 `onBootstrap` 에서 **먼저 `e.next()` 를 호출해** DB·로거·시스템
+> 마이그레이션·컬렉션 캐시가 준비된 뒤에 실행되고, `migrate ...` CLI 명령에서는 건너뜁니다. 오류는 로그만 남기고
+> 던지지 않으므로 스키마 문제로 인스턴스 시작이 막히지 않습니다.
+
+## 1-B. 설치 — 방법 B: SSH (파일 복사 + 마이그레이션)
+
+1. 파일을 인스턴스의 `pb_migrations/`, `pb_hooks/` 에 복사합니다. (`shw_schema.pb.js` 는 선택 — 있어도 무해)
 
    ```sh
    cp pb_migrations/1765900000_shw_init.js   <pocketbase>/pb_migrations/
@@ -34,9 +84,6 @@ PocketBase(v0.40.x) 스키마와 훅입니다.
    cp pb_hooks/shw_watchers.pb.js <pocketbase>/pb_hooks/
    cp pb_hooks/shw_flow.pb.js     <pocketbase>/pb_hooks/
    ```
-
-   - 또는 `https://<pb-host>/_/` → **Functions** 워크벤치에서 4개 훅 파일을 업로드하고 **Reload** 합니다.
-     (파일명은 반드시 `*.pb.js` 형식)
 
 2. PocketBase를 재시작(또는 Functions → Reload)합니다. `serve` 시작 시 마이그레이션 2개가 순서대로 자동 적용됩니다.
    수동 적용:
@@ -71,7 +118,7 @@ PocketBase(v0.40.x) 스키마와 훅입니다.
 - [ ] 관리자 UI → `users` 컬렉션에서 **본인 계정을 직접 생성** (이메일 + 비밀번호).
       데스크톱 앱은 이 일반 `users` 계정으로만 로그인합니다. 슈퍼유저 계정·S3 키는 앱에 입력하지 않습니다.
 - [ ] `users` 컬렉션 → **API Rules → Create rule** 이 잠금(`null`, "Superusers only")인지 확인 → 외부 회원가입 차단.
-      (init 마이그레이션이 자동으로 잠그지만, 콘솔에서 바꾸지 않았는지 확인)
+      (`shw_schema.pb.js` 훅 또는 init 마이그레이션이 자동으로 잠그지만, 콘솔에서 바꾸지 않았는지 확인)
 - [ ] **Settings → Application → User IP proxy headers** 에 `CF-Connecting-IP` 추가
       → Cloudflare Tunnel 뒤에서도 실제 클라이언트 IP 기준으로 rate limit/로그 동작.
 - [ ] **Settings → Rate limits** 활성화, `*:auth` 규칙 엄격하게 유지.
@@ -191,6 +238,14 @@ cron `shw_watchers_tick` 은 **UTC** 기준 `*/15 * * * *` (15분마다)이며, 
 새 변경/신호가 생길 때 이벤트를 받고, 클라이언트는 `pull` / `GET /api/shw/signals` 로 따라잡습니다.
 
 ## 8. 제거
+
+> **먼저 `shw_schema.pb.js` 를 비활성화/삭제하세요.** 훅이 켜져 있으면 다음 시작 때 지운 `shw_*` 컬렉션이
+> (빈 상태로) 다시 만들어집니다.
+
+웹 콘솔만 쓰는 경우: 훅 5개를 비활성화한 뒤 **Collections** 화면에서 `shw_*` 컬렉션 15개를 삭제합니다
+(`shw_*` 끼리는 서로 참조하지 않으므로 순서 무관).
+
+SSH:
 
 ```sh
 ./pocketbase migrate down 2   # phase3 → init 순서로 되돌림

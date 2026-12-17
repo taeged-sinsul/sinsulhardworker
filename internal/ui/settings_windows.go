@@ -117,7 +117,7 @@ func (p *page) preferences() {
 
 	// 템플릿
 	p.group = 2
-	p.card(248, 116, 888, 146)
+	p.card(248, 116, 888, 170)
 	p.title(268, 130, 300, "템플릿 파일")
 	p.label(labelX, 162, 124, "개인 템플릿 (.md)")
 	personal := p.edit(fieldX, 162, 544, fieldH, s.PersonalTemplatePath).cue("선택 사항 · Markdown 템플릿")
@@ -153,20 +153,21 @@ func (p *page) preferences() {
 			})
 		})
 	})
+	p.caption(fieldX, 252, 716, 20, templateCopyNote)
 
-	p.card(248, 276, 888, 220)
-	p.title(268, 290, 300, "보고서 규칙")
-	filename := field(322, "회사 파일 이름 규칙", s.CompanyFilenamePattern)
-	p.label(labelX, 368, 124, "작성자")
+	p.card(248, 300, 888, 220)
+	p.title(268, 314, 300, "보고서 규칙")
+	filename := field(346, "회사 파일 이름 규칙", s.CompanyFilenamePattern)
+	p.label(labelX, 392, 124, "작성자")
 	var author, hire, count, mode *control
 	p.left(func() {
-		author = p.edit(fieldX, 368, 240, fieldH, s.AuthorName).cue("이름")
-		p.label(668, 368, 80, "입사일")
-		hire = p.edit(752, 368, 160, fieldH, s.HireDate).cue("YYYY-MM-DD")
-		p.label(labelX, 414, 124, "일수 계산")
-		count = p.combo(fieldX, 414, 240, []string{"달력일", "영업일 (월~금)"}, 0)
-		p.label(668, 414, 80, "오늘 D열")
-		mode = p.combo(752, 414, 240, []string{"시간대 (오전/오후/종일)", "진행 상태"}, 0)
+		author = p.edit(fieldX, 392, 240, fieldH, s.AuthorName).cue("이름")
+		p.label(668, 392, 80, "입사일")
+		hire = p.edit(752, 392, 160, fieldH, s.HireDate).cue("YYYY-MM-DD")
+		p.label(labelX, 438, 124, "일수 계산")
+		count = p.combo(fieldX, 438, 240, []string{"달력일", "영업일 (월~금)"}, 0)
+		p.label(668, 438, 80, "오늘 D열")
+		mode = p.combo(752, 438, 240, []string{"시간대 (오전/오후/종일)", "진행 상태"}, 0)
 	})
 	if s.DayCountMode == "business" {
 		count.choose(1)
@@ -174,7 +175,7 @@ func (p *page) preferences() {
 	if s.CompanyTodayColDMode == "status" {
 		mode.choose(1)
 	}
-	p.caption(fieldX, 458, 716, 20, "파일 이름에 {author}, {yymmdd}, {yyyy-mm-dd} 같은 치환자를 쓸 수 있습니다.")
+	p.caption(fieldX, 482, 716, 20, "파일 이름에 {author}, {yymmdd}, {yyyy-mm-dd} 같은 치환자를 쓸 수 있습니다.")
 
 	// AI
 	p.group = 3
@@ -351,6 +352,14 @@ func (p *page) preferences() {
 					return
 				}
 			}
+			// Copy the selected templates into the data folder before any other
+			// side effect, so an unreadable file aborts the save cleanly.
+			raw := [2]string{next.PersonalTemplatePath, next.CompanyTemplatePath}
+			managed, err := importTemplates(p.DataDir, raw[0], raw[1])
+			if err != nil {
+				p.warn(err)
+				return
+			}
 			next.DayCountMode = []string{"calendar", "business"}[count.index()]
 			next.CompanyTodayColDMode = []string{xlsx.ColumnDTimeOfDay, xlsx.ColumnDStatus}[mode.index()]
 			next.AIProvider = aiProviders[provider.index()].id
@@ -389,6 +398,7 @@ func (p *page) preferences() {
 			if err := p.store.UpdateSettings(func(current *domain.AppSettings) {
 				// A pull can commit before its UI notification is processed.
 				mergeSyncedSettings(&next, s, *current)
+				managed.apply(&next, raw)
 				*current = next
 			}); err != nil {
 				p.warn(step("설정을 저장하지 못했습니다.", err))
@@ -398,8 +408,16 @@ func (p *page) preferences() {
 				p.discard(flowTab)
 			}
 			p.settings = next
+			// Superseded copies go only after the new paths are saved. Failure
+			// leaves an unused file behind and is not worth interrupting the save.
+			_ = syncengine.PruneTemplates(p.DataDir, syncengine.PersonalTemplate, next.PersonalTemplatePath)
+			_ = syncengine.PruneTemplates(p.DataDir, syncengine.CompanyTemplate, next.CompanyTemplatePath)
 			p.triggerSync()
-			p.applySyncSettings(updates)
+			var upload *[2]string
+			if managed.changed {
+				upload = &[2]string{next.PersonalTemplatePath, next.CompanyTemplatePath}
+			}
+			p.applySyncSettings(updates, upload)
 			reset()
 			// reset can leave no settings page when its flush fails.
 			p.settingsNotice(settingsSaved)
@@ -407,6 +425,47 @@ func (p *page) preferences() {
 		})
 		p.button(1044, 612, 92, "취소", false, reset)
 	})
+}
+
+const (
+	templateCopyNote      = "저장하면 앱 데이터 폴더로 복사합니다. 원본 파일을 삭제·이동해도 앱 내부 사본으로 계속 동작합니다."
+	templatesSaved        = "● 설정과 템플릿이 로컬 및 서버에 저장되었습니다."
+	templateUploadFailed  = "로컬에 저장되었으나 템플릿 업로드에 실패했습니다."
+	templateUploadContext = "템플릿을 로컬에 저장했으나 서버에 업로드하지 못했습니다."
+)
+
+// managedTemplates are the data-folder copies of the templates in the form.
+type managedTemplates struct {
+	paths   [2]string // personal, company
+	changed bool      // a path now differs from the form, i.e. a new copy
+}
+
+// importTemplates copies the personal and company templates in the form into
+// <dataDir>/templates, the location the sync engine also restores them to.
+func importTemplates(dataDir, personal, company string) (managedTemplates, error) {
+	var out managedTemplates
+	for i, in := range []struct{ kind, src, what string }{
+		{syncengine.PersonalTemplate, personal, "개인 템플릿을 앱 폴더에 저장하지 못했습니다."},
+		{syncengine.CompanyTemplate, company, "회사 템플릿을 앱 폴더에 저장하지 못했습니다."},
+	} {
+		path, _, changed, err := syncengine.ImportLocalTemplate(dataDir, in.kind, in.src)
+		if err != nil {
+			return out, step(in.what, err)
+		}
+		out.paths[i] = path
+		out.changed = out.changed || changed
+	}
+	return out, nil
+}
+
+// apply replaces form paths with their managed copies. A path that a pull
+// changed after the form was shown no longer equals the form value and wins.
+func (m managedTemplates) apply(next *domain.AppSettings, form [2]string) {
+	for i, path := range []*string{&next.PersonalTemplatePath, &next.CompanyTemplatePath} {
+		if *path == form[i] {
+			*path = m.paths[i]
+		}
+	}
 }
 
 func mergeSyncedSettings(next *domain.AppSettings, shown, current domain.AppSettings) {

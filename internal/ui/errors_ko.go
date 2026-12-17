@@ -209,6 +209,8 @@ func explainKO(err error) string {
 		return "플로우 요청에 실패했습니다. 연동 주소와 연결 상태를 확인해 주세요."
 	case errors.Is(err, domain.ErrPocketBaseHTTPS):
 		return "보안을 위해 외부 PocketBase 서버는 https:// 주소만 사용할 수 있습니다."
+	case errors.Is(err, syncengine.ErrTemplateTooLarge):
+		return "템플릿 파일은 20메비바이트 이하만 사용할 수 있습니다."
 	case errors.Is(err, syncengine.ErrPayloadTooLarge):
 		return "동기화할 항목이 2 MiB를 초과했습니다. 내용을 줄인 뒤 다시 저장해 주세요."
 	case errors.Is(err, syncengine.ErrAuthNeeded), errors.Is(err, syncengine.ErrUnauthorized), errors.Is(err, pbclient.ErrNotAuthenticated):

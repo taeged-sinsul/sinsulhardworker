@@ -163,8 +163,8 @@ func (a *app) syncAction(progress, success string, reload bool, work func(contex
 }
 
 // syncActionThen is syncAction with a hook that runs on the UI thread when
-// work fails.
-func (a *app) syncActionThen(progress, success string, reload bool, work func(context.Context) error, failed func(error)) {
+// work finishes, with its error or nil.
+func (a *app) syncActionThen(progress, success string, reload bool, work func(context.Context) error, done func(error)) {
 	if a.Engine == nil || a.syncBusy {
 		return
 	}
@@ -194,10 +194,10 @@ func (a *app) syncActionThen(progress, success string, reload bool, work func(co
 				}
 			}
 			a.refreshSync()
+			if done != nil {
+				done(err)
+			}
 			if err != nil {
-				if failed != nil {
-					failed(err)
-				}
 				a.warn(err)
 				return
 			}
@@ -206,7 +206,9 @@ func (a *app) syncActionThen(progress, success string, reload bool, work func(co
 	})
 }
 
-func (a *app) applySyncSettings(keys syncengine.KeysUpdate) {
+// applySyncSettings pushes changed API keys and, when templates is set, newly
+// imported template copies (personal, company) after a local settings save.
+func (a *app) applySyncSettings(keys syncengine.KeysUpdate, templates *[2]string) {
 	if a.Engine == nil || !a.syncStatus.LoggedIn {
 		return
 	}
@@ -215,20 +217,38 @@ func (a *app) applySyncSettings(keys syncengine.KeysUpdate) {
 	if auto {
 		a.Engine.Start(a.ctx)
 	}
-	if !keysChanged && auto {
+	if !keysChanged && templates == nil && auto {
 		return
 	}
-	a.syncActionThen("동기화 설정 적용 중…", settingsSaved, false, func(ctx context.Context) error {
+	progress, success := "동기화 설정 적용 중…", settingsSaved
+	if templates != nil {
+		progress, success = "템플릿 업로드 중…", templatesSaved
+	}
+	// Set by the worker; background posts done to the UI thread after work returns.
+	failure := keyPushFailed
+	a.syncActionThen(progress, success, false, func(ctx context.Context) error {
 		if !auto {
 			a.Engine.Stop()
 		}
-		if !keysChanged {
-			return nil
+		if keysChanged {
+			if err := a.Engine.PushKeysUpdate(ctx, keys); err != nil {
+				return step("이 PC에 저장한 API 키를 서버에 반영하지 못했습니다.", err)
+			}
 		}
-		return step("이 PC에 저장한 API 키를 서버에 반영하지 못했습니다.", a.Engine.PushKeysUpdate(ctx, keys))
-	}, func(error) {
+		if templates != nil {
+			if err := a.Engine.UploadLocalTemplates(ctx, templates[0], templates[1]); err != nil {
+				failure = templateUploadFailed
+				return step(templateUploadContext, err)
+			}
+		}
+		return nil
+	}, func(err error) {
 		// The settings are saved locally; do not leave the "saved" notice as is.
-		a.settingsNotice(keyPushFailed)
+		if err != nil {
+			a.settingsNotice(failure)
+		} else if templates != nil {
+			a.settingsNotice(templatesSaved)
+		}
 	})
 }
 

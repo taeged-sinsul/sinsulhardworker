@@ -19,6 +19,131 @@ func digest(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// MaxTemplateBytes matches the PocketBase templates.file limit.
+const MaxTemplateBytes = 20 << 20
+
+var ErrTemplateTooLarge = errors.New("template exceeds 20 MiB")
+
+func templateExt(kind string) (string, error) {
+	switch kind {
+	case PersonalTemplate:
+		return ".md", nil
+	case CompanyTemplate:
+		return ".xlsx", nil
+	}
+	return "", errors.New("invalid template extension")
+}
+
+// TemplatePath is the content-addressed managed copy of a template:
+// <dataDir>/templates/<kind>-<sha256><ext>. Server downloads and local
+// imports share it, so identical content always resolves to one file.
+func TemplatePath(dataDir, kind, sha256Hex string) (string, error) {
+	ext, err := templateExt(kind)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dataDir, "templates", kind+"-"+strings.ToLower(sha256Hex)+ext), nil
+}
+
+func samePath(a, b string) bool {
+	if x, err := filepath.Abs(a); err == nil {
+		a = x
+	}
+	if x, err := filepath.Abs(b); err == nil {
+		b = x
+	}
+	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+}
+
+// ImportLocalTemplate copies a user-selected template into the managed
+// template folder so the original can be moved or deleted. changed reports
+// whether the returned path differs from srcPath. An empty srcPath is a no-op.
+func ImportLocalTemplate(dataDir, kind, srcPath string) (managedPath, sha256Hex string, changed bool, err error) {
+	if srcPath == "" {
+		return "", "", false, nil
+	}
+	ext, err := templateExt(kind)
+	if err != nil {
+		return "", "", false, err
+	}
+	if dataDir == "" {
+		return "", "", false, errors.New("template data directory is required")
+	}
+	if !strings.EqualFold(filepath.Ext(srcPath), ext) {
+		return "", "", false, errors.New("invalid template extension")
+	}
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return "", "", false, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxTemplateBytes+1))
+	f.Close()
+	if err != nil {
+		return "", "", false, err
+	}
+	if len(data) > MaxTemplateBytes {
+		return "", "", false, ErrTemplateTooLarge
+	}
+	if len(data) == 0 {
+		return "", "", false, errors.New("template data is empty")
+	}
+	sha256Hex = digest(data)
+	managedPath, err = TemplatePath(dataDir, kind, sha256Hex)
+	if err != nil {
+		return "", "", false, err
+	}
+	// The name is the digest of the bytes just read, so the copy is current.
+	if samePath(srcPath, managedPath) {
+		return managedPath, sha256Hex, false, nil
+	}
+	if err = os.MkdirAll(filepath.Dir(managedPath), 0700); err != nil {
+		return "", "", false, err
+	}
+	if err = publishFile(managedPath, data); err != nil {
+		return "", "", false, err
+	}
+	return managedPath, sha256Hex, true, nil
+}
+
+// PruneTemplates removes managed copies of kind other than keep. It only
+// touches content-addressed names, and does nothing unless keep is itself a
+// managed copy, so a user's own files and the current template are never removed.
+func PruneTemplates(dataDir, kind, keep string) error {
+	ext, err := templateExt(kind)
+	if err != nil || dataDir == "" || keep == "" {
+		return err
+	}
+	dir := filepath.Join(dataDir, "templates")
+	if !samePath(filepath.Dir(keep), dir) {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		name := entry.Name()
+		hash, ok := strings.CutPrefix(name, kind+"-")
+		if !ok || entry.IsDir() || !strings.EqualFold(filepath.Ext(name), ext) {
+			continue
+		}
+		hash = hash[:len(hash)-len(ext)]
+		if _, err := hex.DecodeString(hash); err != nil || len(hash) != sha256.Size*2 {
+			continue
+		}
+		if path := filepath.Join(dir, name); !samePath(path, keep) {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func latest(templates []Template, kind string) (Template, bool) {
 	var found Template
 	for _, t := range templates {
@@ -44,9 +169,9 @@ func (e *Engine) hydrate(ctx context.Context, s *Session, summary *RestoreSummar
 		if !ok {
 			continue
 		}
-		path, ext := v.PersonalTemplatePath, ".md"
+		path := v.PersonalTemplatePath
 		if kind == CompanyTemplate {
-			path, ext = v.CompanyTemplatePath, ".xlsx"
+			path = v.CompanyTemplatePath
 		}
 		if !force && path != "" {
 			if content, err := os.ReadFile(path); err == nil {
@@ -66,13 +191,15 @@ func (e *Engine) hydrate(ctx context.Context, s *Session, summary *RestoreSummar
 		if t.SHA256 != "" && !strings.EqualFold(hash, t.SHA256) {
 			return errors.New("template SHA-256 mismatch")
 		}
-		dir := filepath.Join(e.dataDir, "templates")
-		if err = os.MkdirAll(dir, 0700); err != nil {
-			return err
-		}
 		// Never derive a filesystem path from a remote name. Content-addressed
 		// names leave the previously selected file intact if recovery fails.
-		dst := filepath.Join(dir, kind+"-"+hash+ext)
+		dst, err := TemplatePath(e.dataDir, kind, hash)
+		if err != nil {
+			return err
+		}
+		if err = os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+			return err
+		}
 		if err = publishFile(dst, data); err != nil {
 			return err
 		}
@@ -184,7 +311,13 @@ func (e *Engine) UploadLocalTemplates(ctx context.Context, personalPath, company
 			if err != nil {
 				return err
 			}
-			t := Template{Kind: input.kind, Name: filepath.Base(input.path), SHA256: digest(data)}
+			name := filepath.Base(input.path)
+			if managed, _ := TemplatePath(e.dataDir, input.kind, strings.TrimSuffix(strings.TrimPrefix(name, input.kind+"-"), filepath.Ext(name))); samePath(managed, input.path) {
+				// Content-addressed copies keep one stable server record per kind
+				// instead of a new record for every revision.
+				name = input.kind + input.ext
+			}
+			t := Template{Kind: input.kind, Name: name, SHA256: digest(data)}
 			existing, ok := latest(bootstrap.Templates, t.Kind)
 			if ok && strings.EqualFold(t.SHA256, existing.SHA256) {
 				continue

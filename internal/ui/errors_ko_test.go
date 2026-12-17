@@ -30,6 +30,16 @@ func TestSyncValidationMessages(t *testing.T) {
 	if got := FriendlyErrorKO("", syncengine.ErrPayloadTooLarge); !strings.Contains(got, "2 MiB") {
 		t.Fatal(got)
 	}
+	for _, err := range []error{syncengine.ErrTemplateTooLarge, errors.New("invalid template extension"), errors.New("template data is empty")} {
+		got := FriendlyErrorKO("", step("회사 템플릿을 앱 폴더에 저장하지 못했습니다.", err))
+		assertKorean(t, got)
+		if !strings.HasPrefix(got, "회사 템플릿을 앱 폴더에 저장하지 못했습니다. ") || strings.HasSuffix(got, "잠시 후 다시 시도해 주세요.") {
+			t.Fatal(got)
+		}
+	}
+	for _, s := range []string{templateCopyNote, templatesSaved, templateUploadFailed, templateUploadContext} {
+		assertKorean(t, s)
+	}
 }
 
 // latinWord finds English words that must not reach the user. Allowed

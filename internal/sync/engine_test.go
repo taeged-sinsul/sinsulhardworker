@@ -35,6 +35,7 @@ var offline = &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("network unre
 type mock struct {
 	boot                                                              Bootstrap
 	lastKeys                                                          KeysUpdate
+	lastName                                                          string
 	files                                                             map[string][]byte
 	changes                                                           []sqlite.SyncRecord
 	tokens                                                            map[string]bool
@@ -159,6 +160,7 @@ func (m *mock) UploadTemplate(ctx context.Context, s Session, t Template, b []by
 		return errors.New("invalid hash")
 	}
 	m.uploads++
+	m.lastName = t.Name
 	m.addTemplate(t.Kind, b)
 	return nil
 }

@@ -153,6 +153,67 @@ func TestProviderModelSettings(t *testing.T) {
 	}
 }
 
+func TestUpdateRepositoryDefault(t *testing.T) {
+	s := memoryStore(t)
+	repo := func() string {
+		t.Helper()
+		v, err := s.Settings()
+		check(t, err)
+		return v.UpdateRepository
+	}
+	if got := repo(); got != domain.DefaultUpdateRepository {
+		t.Fatal("fresh store:", got)
+	}
+	// Builds before the default persisted an empty repository.
+	_, err := s.db.Exec(`INSERT INTO settings(id,data) VALUES(1,'{"AIProvider":"openai","UpdateRepository":""}')
+ ON CONFLICT(id) DO UPDATE SET data=excluded.data`)
+	check(t, err)
+	if got := repo(); got != domain.DefaultUpdateRepository {
+		t.Fatal("legacy empty value:", got)
+	}
+	v, err := s.Settings()
+	check(t, err)
+	v.UpdateRepository = "  "
+	check(t, s.SaveSettings(v))
+	if count(t, s, `SELECT count(*) FROM settings WHERE json_extract(data,'$.UpdateRepository')='`+domain.DefaultUpdateRepository+`'`) != 1 {
+		t.Fatal("blank repository stored")
+	}
+	v.UpdateRepository = "owner/fork"
+	check(t, s.SaveSettings(v))
+	if got := repo(); got != "owner/fork" {
+		t.Fatal("custom value lost:", got)
+	}
+}
+
+func TestSettingsPullKeepsUpdateRepository(t *testing.T) {
+	a, b := memoryStore(t), memoryStore(t)
+	check(t, b.UpdateSettings(func(v *domain.AppSettings) { v.UpdateRepository = "owner/fork" }))
+	check(t, a.UpdateSettings(func(v *domain.AppSettings) { v.AuthorName = "writer"; v.UpdateRepository = "" }))
+	ops, err := a.PendingOutbox(100)
+	check(t, err)
+	for _, op := range ops {
+		if bytes.Contains(op.PayloadJSON, []byte("UpdateRepository")) || bytes.Contains(op.PayloadJSON, []byte("update_repository")) {
+			t.Fatal("update repository synced")
+		}
+		check(t, b.ApplyRemoteRecord(record(op)))
+	}
+	v, err := b.Settings()
+	check(t, err)
+	if v.AuthorName != "writer" || v.UpdateRepository != "owner/fork" {
+		t.Fatal(v.AuthorName, v.UpdateRepository)
+	}
+	// A deleted remote record resets shared fields only.
+	for _, op := range ops {
+		r := record(op)
+		r.Revision++
+		r.DeletedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		check(t, b.ApplyRemoteRecord(r))
+	}
+	if v, err = b.Settings(); err != nil || v.UpdateRepository != "owner/fork" {
+		t.Fatal(v.UpdateRepository, err)
+	}
+}
+
 func TestLocalSettingsAndSecrets(t *testing.T) {
 	s := memoryStore(t)
 	v, err := s.Settings()

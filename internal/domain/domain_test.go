@@ -12,8 +12,16 @@ type fakeStartup struct {
 }
 
 func TestDefaultUpdateRepository(t *testing.T) {
-	if got := Defaults().UpdateRepository; got != "taeged-sinsul/sinsulhardworker" {
+	if DefaultUpdateRepository != "taeged-sinsul/sinsulhardworker" {
+		t.Fatalf("unexpected DefaultUpdateRepository %q", DefaultUpdateRepository)
+	}
+	if got := Defaults().UpdateRepository; got != DefaultUpdateRepository {
 		t.Fatalf("unexpected default update repository %q", got)
+	}
+	for raw, want := range map[string]string{"": DefaultUpdateRepository, "  \t": DefaultUpdateRepository, " owner/repo ": "owner/repo", DefaultUpdateRepository: DefaultUpdateRepository} {
+		if got := NormalizeUpdateRepository(raw); got != want {
+			t.Errorf("NormalizeUpdateRepository(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }
 

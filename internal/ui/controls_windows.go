@@ -116,6 +116,8 @@ type page struct {
 	notice          *control
 	refreshSettings func()
 	selectGroup     func(int)
+	form            func() settingsForm // settings form values
+	saveForm        func() bool         // saves the settings form
 	cols            []span
 	groupStretch    map[int]int
 	yb              int    // stretch line

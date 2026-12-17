@@ -57,6 +57,41 @@ func assertKorean(t *testing.T, got string) {
 	}
 }
 
+func TestUpdaterKO(t *testing.T) {
+	const mb = 1 << 20
+	for _, tc := range []struct {
+		p    updater.Progress
+		want string
+	}{
+		{updater.Progress{Stage: updater.Checking}, "업데이트 확인 중..."},
+		{updater.Progress{Stage: updater.Downloading}, "업데이트 다운로드 중..."},
+		{updater.Progress{Stage: updater.Downloading, BytesDone: 744 * mb / 100, BytesTotal: 177 * mb / 10}, "업데이트 다운로드 중... 42% (7.4 / 17.7 MB)"},
+		{updater.Progress{Stage: updater.Downloading, BytesDone: mb / 2, BytesTotal: -1}, "업데이트 다운로드 중... 0.5 MB"},
+		{updater.Progress{Stage: updater.Verifying}, "서명 및 무결성 검증 중..."},
+		{updater.Progress{Stage: updater.Applying}, "업데이트 적용 및 재시작 중..."},
+	} {
+		if got := updateProgressKO(tc.p); got != tc.want {
+			t.Errorf("%+v: got %q, want %q", tc.p, got, tc.want)
+		}
+	}
+	if got := updateErrorKO(fmt.Errorf("download: %w", context.Canceled), true, false); got != "업데이트 설치를 취소했습니다." {
+		t.Fatal(got)
+	}
+	if got := updateErrorKO(updater.ErrVersion, false, true); got != "" {
+		t.Fatal(got)
+	}
+	for _, msg := range []string{
+		updateCheck, updateInstall, updateCancel, updateCanceling, updateConfirm, updateNoKey,
+		updateIsolated, updateRepoFailed, updateAvailableKO("v0.3.5"),
+		updateErrorKO(context.DeadlineExceeded, true, false),
+		updateErrorKO(errors.New("release asset unavailable (HTTP 404)"), false, false),
+		updateErrorKO(errors.New("unexpected raw failure"), true, false),
+		updateErrorKO(updater.ErrSignature, true, false), updateErrorKO(updater.ErrChecksum, true, false),
+	} {
+		assertKorean(t, msg)
+	}
+}
+
 func TestFriendlyErrorKO(t *testing.T) {
 	_, openEmpty := os.Open("")
 	_, openMissing := os.Open(`C:\definitely\missing\file.xlsx`)

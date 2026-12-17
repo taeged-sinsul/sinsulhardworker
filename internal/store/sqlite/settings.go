@@ -46,6 +46,8 @@ func settings(db reader) (domain.AppSettings, error) {
 	}
 	v.AIModel = domain.ModelForProvider(v.AIProvider)
 	v.PocketBaseURL = domain.NormalizePocketBaseURL(v.PocketBaseURL)
+	// Older builds persisted "" here, which json.Unmarshal lays over the default.
+	v.UpdateRepository = domain.NormalizeUpdateRepository(v.UpdateRepository)
 	v.DeviceID, v.LastSyncAt, v.LastSyncError = device, at, lastError
 	return v, nil
 }
@@ -64,6 +66,7 @@ func writeSettings(tx *sql.Tx, v domain.AppSettings) error {
 	if err := domain.ValidatePocketBaseURL(v.PocketBaseURL); err != nil {
 		return err
 	}
+	v.UpdateRepository = domain.NormalizeUpdateRepository(v.UpdateRepository)
 	// These values are read from sync_state so a stale settings dialog cannot overwrite them.
 	v.DeviceID, v.LastSyncAt, v.LastSyncError = "", "", ""
 	data, err := json.Marshal(v)

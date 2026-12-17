@@ -125,7 +125,19 @@ type ReportExportRecord struct {
 const (
 	DefaultOpenAIModel = "gpt-6.1-terra"
 	DefaultGeminiModel = "gemini-4-hydrogen"
+	// DefaultUpdateRepository is the GitHub owner/repo that publishes releases.
+	DefaultUpdateRepository = "taeged-sinsul/sinsulhardworker"
 )
+
+// NormalizeUpdateRepository trims the configured repository and falls back to
+// DefaultUpdateRepository when it is blank, so settings saved by older builds
+// with an empty value never disable update checks.
+func NormalizeUpdateRepository(raw string) string {
+	if s := strings.TrimSpace(raw); s != "" {
+		return s
+	}
+	return DefaultUpdateRepository
+}
 
 func ModelForProvider(provider string) string {
 	switch provider {
@@ -163,7 +175,7 @@ func Defaults() AppSettings {
 		S3Bucket: "shw-archive", AutoUploadS3: true, FlowMode: FlowPocketBase, FlowBaseURL: DefaultFlowBaseURL,
 		OutputFolderPattern: "{yymmdd}_업무일지", CompanyFilenamePattern: "일일업무보고_{author}_{yymmdd}.xlsx",
 		DayCountMode: "calendar", CompanyTodayColDMode: "time_of_day", AIProvider: "openai", AIModel: DefaultOpenAIModel,
-		UpdateRepository: "taeged-sinsul/sinsulhardworker", AutoCheckUpdates: true,
+		UpdateRepository: DefaultUpdateRepository, AutoCheckUpdates: true,
 		AlarmEscalateMinutes: 10, AlarmMonitorMode: "cursor"}
 }
 

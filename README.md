@@ -11,7 +11,7 @@ $env:CGO_ENABLED = '0'
 go test -count=1 ./...
 go vet ./...
 go generate ./cmd/sinsulhardworker
-go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.3.4" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
+go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.3.5" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
 ```
 
 On Linux run the same tests and generation with `CGO_ENABLED=0` exported. Set `GOOS=windows GOARCH=amd64` for the cross-build. Generation runs pinned go-winres and places the ignored resource object beside the main package.

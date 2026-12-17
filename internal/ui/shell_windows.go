@@ -47,41 +47,45 @@ type app struct {
 	syncStatus          domain.SyncStatus
 	syncBusy, restoring bool
 	Options
-	main, popup                      win.HWND
-	icon, badge                      win.HICON
-	instance                         win.HINSTANCE
-	taskbar                          co.WM
-	font                             win.HFONT
-	fonts                            map[fontKey]win.HFONT
-	lineH                            int32
-	whiteBrush, greyBrush            win.HBRUSH
-	settings                         domain.AppSettings
-	store                            *sqlite.Store
-	scheduler                        *alarm.Scheduler
-	version, status, today, saved    string
-	day                              time.Time
-	tab, nextID, navHot              int
-	pages                            [reviewTab + 1]*page
-	byHandle                         map[win.HWND]*control
-	pending                          []domain.WorkItem
-	opened                           int64
-	popupIndex                       int
-	overdue, trayAdded, locked       bool
-	tracking                         bool
-	note                             *control
-	dirty, loading, busy, installing bool
-	draft                            *dual.DualDraft
-	review                           *reviewForm
-	testTitle                        string
-	err                              error
-	ctx                              context.Context
-	cancel                           context.CancelFunc
-	workers                          sync.WaitGroup
-	queueMu                          sync.Mutex
-	queue                            []func()
-	wakePosted                       bool
-	flowRefreshAt                    time.Time // last SSE-driven Flow reload
-	flowRefreshQueued                bool      // a trailing SSE reload is scheduled
+	main, popup                   win.HWND
+	icon, badge                   win.HICON
+	instance                      win.HINSTANCE
+	taskbar                       co.WM
+	font                          win.HFONT
+	fonts                         map[fontKey]win.HFONT
+	lineH                         int32
+	whiteBrush, greyBrush         win.HBRUSH
+	settings                      domain.AppSettings
+	store                         *sqlite.Store
+	scheduler                     *alarm.Scheduler
+	version, status, today, saved string
+	day                           time.Time
+	tab, nextID, navHot           int
+	pages                         [reviewTab + 1]*page
+	byHandle                      map[win.HWND]*control
+	pending                       []domain.WorkItem
+	opened                        int64
+	popupIndex                    int
+	overdue, trayAdded, locked    bool
+	tracking                      bool
+	note                          *control
+	dirty, loading, busy          bool
+	activeUpdate                  *updateRun
+	updateStatus                  string
+	draft                         *dual.DualDraft
+	review                        *reviewForm
+	testTitle                     string
+	err                           error
+	ctx                           context.Context
+	cancel                        context.CancelFunc
+	workers                       sync.WaitGroup
+	queueMu                       sync.Mutex
+	queue                         []func()
+	wakePosted                    bool
+	flowRefreshAt                 time.Time // last SSE-driven Flow reload
+	flowRefreshQueued             bool      // a trailing SSE reload is scheduled
+	// dialog answers confirm and ask instead of a message box. Tests set it.
+	dialog func(text string, buttons co.MB) co.ID
 }
 
 // The scheduler plans and dispatches on the window thread. A cancelled timer
@@ -256,8 +260,8 @@ func Run(name, version string, s *sqlite.Store, settings domain.AppSettings, opt
 			return nil
 		})
 	}
-	if settings.AutoCheckUpdates && settings.UpdateRepository != "" && !a.Isolated {
-		a.update(settings.UpdateRepository, false, true)
+	if settings.AutoCheckUpdates && !a.Isolated {
+		a.update(domain.NormalizeUpdateRepository(settings.UpdateRepository), false, true)
 	}
 	var msg win.MSG
 	for {
@@ -350,11 +354,27 @@ func (a *app) warn(err error) {
 }
 
 func (a *app) confirm(v string) bool {
+	if a.dialog != nil {
+		return a.dialog(v, co.MB_YESNO) == co.ID_YES
+	}
 	if !a.main.IsWindowVisible() || a.main.IsIconic() {
 		return false
 	}
 	id, _ := a.main.MessageBox(v, "SinsulHardWorker", co.MB_YESNO|co.MB_ICONQUESTION|co.MB_DEFBUTTON2)
 	return id == co.ID_YES
+}
+
+// ask shows a Yes/No/Cancel question. It returns co.ID_CANCEL when the
+// question cannot be shown.
+func (a *app) ask(v string) co.ID {
+	if a.dialog != nil {
+		return a.dialog(v, co.MB_YESNOCANCEL)
+	}
+	if !a.main.IsWindowVisible() || a.main.IsIconic() {
+		return co.ID_CANCEL
+	}
+	id, _ := a.main.MessageBox(v, "SinsulHardWorker", co.MB_YESNOCANCEL|co.MB_ICONQUESTION)
+	return id
 }
 
 func (a *app) setSaved(v string) {
@@ -384,6 +404,9 @@ func (a *app) navigate(tab int) { a.navigateGroup(tab, 0) }
 
 func (a *app) navigateGroup(tab, group int) {
 	if !a.flush() {
+		return
+	}
+	if tab != a.tab && !a.leaveSettings() {
 		return
 	}
 	if p := a.pages[a.tab]; p != nil {
@@ -419,9 +442,13 @@ func (a *app) discard(tab int) {
 }
 
 func (a *app) exit() {
-	if !a.installing && a.flush() {
-		win.PostQuitMessage(0)
+	if !a.flush() {
+		return
 	}
+	if run := a.activeUpdate; run != nil && !run.applying {
+		run.cancel()
+	}
+	win.PostQuitMessage(0)
 }
 
 func (a *app) hide() {

@@ -362,7 +362,8 @@ func (p *page) syncPreferences(personal, company *control) (server, email, auto,
 		for _, c := range []*control{server, email, password} {
 			c.EnableWindow(ready && !logged)
 		}
-		for _, c := range []*control{logout, now, upload, backup, restore} {
+		restore.EnableWindow(ready && logged && p.activeUpdate == nil)
+		for _, c := range []*control{logout, now, upload, backup} {
 			c.EnableWindow(ready && logged)
 		}
 	}

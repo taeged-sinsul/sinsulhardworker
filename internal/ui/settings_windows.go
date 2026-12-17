@@ -1,9 +1,9 @@
 package ui
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
-	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,6 +29,15 @@ type aiProvider struct {
 var aiProviders = []aiProvider{
 	{"openai", "OpenAI", "GPT 6.1 Terra", platform.OpenAIKey, ai.OpenAIReasoningEffort},
 	{"gemini", "Gemini", "Gemini 4 Hydrogen", platform.GeminiKey, ai.GeminiThinkingLevel},
+}
+
+// aiProviderIDs are the provider ids in combo box order.
+func aiProviderIDs() []string {
+	ids := make([]string, len(aiProviders))
+	for i, p := range aiProviders {
+		ids[i] = p.id
+	}
+	return ids
 }
 
 func (p aiProvider) modelLabel() string {
@@ -148,7 +157,7 @@ func (p *page) preferences() {
 						p.warn(step("템플릿을 검사하지 못했습니다.", err))
 						return
 					}
-					p.message(templateSummaryKO(info))
+					p.message(inspectedTemplateKO(templateSummaryKO(info), path, p.settings.CompanyTemplatePath))
 				}
 			})
 		})
@@ -214,9 +223,9 @@ func (p *page) preferences() {
 				}
 			}
 		}
-		choose(count, s.DayCountMode, v.DayCountMode, []string{"calendar", "business"})
-		choose(mode, s.CompanyTodayColDMode, v.CompanyTodayColDMode, []string{xlsx.ColumnDTimeOfDay, xlsx.ColumnDStatus})
-		choose(provider, s.AIProvider, v.AIProvider, []string{aiProviders[0].id, aiProviders[1].id})
+		choose(count, s.DayCountMode, v.DayCountMode, dayCountModes)
+		choose(mode, s.CompanyTodayColDMode, v.CompanyTodayColDMode, columnDModes)
+		choose(provider, s.AIProvider, v.AIProvider, aiProviderIDs())
 		if s.AIProvider != v.AIProvider {
 			provider.change()
 		}
@@ -239,7 +248,7 @@ func (p *page) preferences() {
 	p.group = 5
 	p.card(248, 116, 888, 204)
 	p.title(268, 132, 400, "Flow 연동")
-	modes := []string{domain.FlowPocketBase, domain.FlowDirect, domain.FlowDisabled}
+	modes := flowModes
 	p.label(labelX, 170, 124, "Flow 연동 방식")
 	flowMode := p.combo(fieldX, 170, 716, []string{"PocketBase 서버", "PC 직접 호출", "사용 안 함"}, max(0, slices.Index(modes, s.FlowMode)))
 	project := field(220, "기본 프로젝트", s.FlowDefaultProject).cue("게시 대상 프로젝트 · 항목별로 변경할 수 있습니다")
@@ -286,19 +295,60 @@ func (p *page) preferences() {
 	p.title(268, 130, 300, "버전 및 자동 업데이트")
 	p.label(labelX, 162, 124, "현재 버전")
 	p.text(fieldX, 162, 300, fieldH, "v"+strings.TrimPrefix(p.version, "v"), fontBodyBold, ink)
-	repo := field(208, "GitHub 저장소", s.UpdateRepository)
-	repo.cue("owner/repo")
+	repo := field(208, "GitHub 저장소", domain.NormalizeUpdateRepository(s.UpdateRepository))
+	repo.cue(domain.DefaultUpdateRepository)
 	auto := p.check(fieldX, 255, 420, "시작할 때 자동으로 새 버전 확인", s.AutoCheckUpdates)
-	p.button(fieldX, 292, 124, "업데이트 확인", false, func() { p.update(repo.value(), false, false) }).EnableWindow(!p.Isolated)
-	install := p.button(fieldX+132, 292, 124, "업데이트 설치", false, func() { p.update(repo.value(), true, false) })
-	install.EnableWindow(!p.Isolated)
+	check := p.button(fieldX, 292, 124, updateCheck, false, func() { p.checkUpdate(repo.value(), false) })
+	install := p.button(fieldX+132, 292, 124, updateInstall, false, func() {
+		if run := p.activeUpdate; run != nil {
+			if run.install && !run.applying {
+				run.cancel()
+				p.updateMessage(updateCanceling)
+			}
+			return
+		}
+		p.checkUpdate(repo.value(), true)
+	})
+	p.dynamic(fieldX+272, 292, 444, fieldH, fontCaption, blue, 0, func() string { return p.updateStatus })
 	y := 340
 	if p.UpdateKey == "" {
-		p.caption(fieldX, y, 716, 20, "이 빌드에는 서명 확인용 공개 키가 없어 업데이트를 사용할 수 없습니다.")
+		p.caption(fieldX, y, 716, 20, updateNoKey)
 		y += 22
 	}
 	if p.Isolated {
-		p.caption(fieldX, y, 716, 20, "테스트 환경에서는 업데이트를 설치할 수 없습니다.")
+		p.caption(fieldX, y, 716, 20, updateIsolated)
+	}
+
+	// The form as shown, compared with the saved settings when leaving the page.
+	p.form = func() settingsForm {
+		f := settingsForm{
+			StartWithWindows: startup.checked(), CloseToTray: closeTray.checked(), StartHiddenInTray: hidden.checked(),
+			TrayIcon: tray.checked(), MinimizeToTray: minimize.checked(),
+			OutputRootDir: root.value(), OutputFolderPattern: pattern.value(),
+			PersonalTemplatePath: personal.value(), CompanyTemplatePath: company.value(),
+			CompanyFilenamePattern: filename.value(), AuthorName: author.value(), HireDate: hire.value(),
+			SyncEnabled: syncAuto.checked(), AutoUploadS3: archive.checked(),
+			S3Bucket: bucket.value(), PocketBaseURL: server.value(), PocketBaseEmail: email.value(),
+			FlowBaseURL: flowURL.value(), FlowDefaultProject: project.value(),
+			UpdateRepository: repo.value(), AutoCheckUpdates: auto.checked(),
+		}
+		pick := func(c *control, options []string) string {
+			if i := c.index(); i >= 0 && i < len(options) {
+				return options[i]
+			}
+			return ""
+		}
+		f.DayCountMode, f.CompanyTodayColDMode = pick(count, dayCountModes), pick(mode, columnDModes)
+		f.AIProvider, f.FlowMode = pick(provider, aiProviderIDs()), pick(flowMode, modes)
+		for _, k := range keys {
+			f.SecretEdits = f.SecretEdits || k.clearing || k.input.value() != ""
+		}
+		return f
+	}
+	// showTemplate brings a template input into view after a failed save.
+	showTemplate := func(c *control) {
+		p.selectGroup(1)
+		c.SetFocus()
 	}
 
 	// Footer actions.
@@ -306,17 +356,24 @@ func (p *page) preferences() {
 	reset := func() { p.discard(settingsTab); p.navigateGroup(settingsTab, p.active) }
 	p.right(func() {
 		p.notice = p.statusText(552, 612, 380) // wide enough for the key sync failure notice
-		p.button(942, 612, 92, "저장", true, func() {
+		var save *control
+		// saveForm reports whether the settings were saved. Every refusal is
+		// shown in a message box, so a failed save never looks like a success.
+		p.saveForm = func() bool {
 			if p.syncBusy {
-				p.message("동기화 작업이 끝난 뒤 저장해 주세요.")
-				return
+				p.warn(ko(settingsSaveBusy))
+				return false
+			}
+			if run := p.activeUpdate; run != nil && run.install {
+				p.warn(ko(settingsSaveUpdating))
+				return false
 			}
 			next := p.settings
 			next.SyncEnabled = syncAuto.checked()
 			next.S3Bucket = bucket.value()
 			if !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`).MatchString(next.S3Bucket) {
 				p.warn(ko("S3 버킷 이름은 영문 소문자와 숫자, 붙임표로 3~63자 이내로 입력해 주세요. 처음과 끝에는 붙임표를 쓸 수 없습니다."))
-				return
+				return false
 			}
 			next.AutoUploadS3 = archive.checked()
 			next.FlowMode = modes[flowMode.index()]
@@ -326,7 +383,7 @@ func (p *page) preferences() {
 			next.PocketBaseEmail = email.value()
 			if p.syncStatus.LoggedIn && (next.PocketBaseURL != p.settings.PocketBaseURL || next.PocketBaseEmail != p.settings.PocketBaseEmail) {
 				p.warn(ko("서버 주소나 이메일을 변경하려면 먼저 로그아웃해 주세요."))
-				return
+				return false
 			}
 			next.OutputRootDir = root.value()
 			next.OutputFolderPattern = pattern.value()
@@ -340,31 +397,49 @@ func (p *page) preferences() {
 			next.HireDate = hire.value()
 			if !filepath.IsAbs(next.OutputRootDir) {
 				p.warn(ko("출력 폴더는 C:\\업무일지 처럼 전체 경로로 입력해 주세요."))
-				return
+				return false
 			}
 			if !strings.EqualFold(filepath.Ext(next.CompanyFilenamePattern), ".xlsx") || strings.ContainsAny(next.CompanyFilenamePattern+next.AuthorName, "/\\") {
 				p.warn(ko("회사 파일 이름 규칙은 .xlsx로 끝나야 하며, 이름과 규칙에 / 또는 \\ 를 쓸 수 없습니다."))
-				return
+				return false
 			}
 			if next.HireDate != "" {
 				if _, err := time.Parse(time.DateOnly, next.HireDate); err != nil {
 					p.warn(ko("입사일은 YYYY-MM-DD 형식으로 입력해 주세요. 예: 2024-03-02"))
-					return
+					return false
 				}
 			}
 			// Copy the selected templates into the data folder before any other
-			// side effect, so an unreadable file aborts the save cleanly.
+			// side effect, so an unreadable file aborts the save cleanly. A
+			// missing optional personal template may be dropped instead.
 			raw := [2]string{next.PersonalTemplatePath, next.CompanyTemplatePath}
-			managed, err := importTemplates(p.DataDir, raw[0], raw[1])
-			if err != nil {
-				p.warn(err)
-				return
+			managed, err := importTemplatesOrClear(p.DataDir, &raw, func() bool { return p.confirm(personalTemplateMissingAsk) })
+			if raw[0] == "" && next.PersonalTemplatePath != "" {
+				// The user agreed to drop the missing personal template.
+				personal.set("")
+				next.PersonalTemplatePath = ""
 			}
-			next.DayCountMode = []string{"calendar", "business"}[count.index()]
-			next.CompanyTodayColDMode = []string{xlsx.ColumnDTimeOfDay, xlsx.ColumnDStatus}[mode.index()]
+			switch missingTemplate(err) {
+			case -1:
+				if err != nil {
+					p.warn(err)
+					return false
+				}
+			case 0:
+				// Declined: keep every edit and point at the personal template.
+				p.message(friendlyErrorKO("", err))
+				showTemplate(personal)
+				return false
+			case 1:
+				p.warn(ko(companyTemplateMissing))
+				showTemplate(company)
+				return false
+			}
+			next.DayCountMode = dayCountModes[count.index()]
+			next.CompanyTodayColDMode = columnDModes[mode.index()]
 			next.AIProvider = aiProviders[provider.index()].id
 			next.AIModel = domain.ModelForProvider(next.AIProvider)
-			next.UpdateRepository = repo.value()
+			next.UpdateRepository = domain.NormalizeUpdateRepository(repo.value())
 			next.AutoCheckUpdates = auto.checked()
 			creds := platform.Credentials{Store: p.store}
 			// Stored credentials may include environment fallbacks. Only send
@@ -374,7 +449,7 @@ func (p *page) preferences() {
 				value, err := keys[i].save(creds)
 				if err != nil {
 					p.warn(step("API 키를 저장하지 못했습니다.", err))
-					return
+					return false
 				}
 				*target = value
 			}
@@ -382,7 +457,7 @@ func (p *page) preferences() {
 			if !p.Isolated && (startup.checked() != next.StartWithWindows || startup.checked() && next.StartHiddenInTray != p.settings.StartHiddenInTray) {
 				if err := next.ApplyStartup(platform.Startup{ShowWindow: !next.StartHiddenInTray}, startup.checked()); err != nil {
 					p.warn(step("Windows 시작 설정을 바꾸지 못했습니다.", err))
-					return
+					return false
 				}
 			}
 			if next.TrayIcon != p.trayAdded {
@@ -392,7 +467,7 @@ func (p *page) preferences() {
 				}
 				if err := p.tray(op); err != nil {
 					p.warn(err)
-					return
+					return false
 				}
 			}
 			if err := p.store.UpdateSettings(func(current *domain.AppSettings) {
@@ -402,7 +477,7 @@ func (p *page) preferences() {
 				*current = next
 			}); err != nil {
 				p.warn(step("설정을 저장하지 못했습니다.", err))
-				return
+				return false
 			}
 			if next.FlowMode != p.settings.FlowMode || next.FlowBaseURL != p.settings.FlowBaseURL || updates.Flow != nil {
 				p.discard(flowTab)
@@ -422,42 +497,63 @@ func (p *page) preferences() {
 			// reset can leave no settings page when its flush fails.
 			p.settingsNotice(settingsSaved)
 			p.message(settingsSaved)
-		})
+			return true
+		}
+		save = p.button(942, 612, 92, "저장", true, func() { p.saveForm() })
 		p.button(1044, 612, 92, "취소", false, reset)
+		refreshForm := p.refresh
+		p.refresh = func() {
+			refreshForm()
+			run := p.activeUpdate
+			installing := run != nil && run.install
+			check.EnableWindow(!p.Isolated && run == nil)
+			repo.EnableWindow(run == nil)
+			save.EnableWindow(!installing)
+			if installing {
+				install.set(updateCancel)
+				install.EnableWindow(!run.applying && run.ctx.Err() == nil)
+			} else {
+				install.set(updateInstall)
+				install.EnableWindow(!p.Isolated && run == nil)
+			}
+		}
 	})
 }
 
-// managedTemplates are the data-folder copies of the templates in the form.
-type managedTemplates struct {
-	paths   [2]string // personal, company
-	changed bool      // a path now differs from the form, i.e. a new copy
+// hasUnsavedChanges reports whether the settings form differs from the saved
+// settings. Untouched normalized defaults do not count as changes.
+func (p *page) hasUnsavedChanges() bool {
+	return p != nil && p.form != nil && unsavedSettings(p.form(), p.settings, aiProviderIDs())
 }
 
-// importTemplates copies the personal and company templates in the form into
-// <dataDir>/templates, the location the sync engine also restores them to.
-func importTemplates(dataDir, personal, company string) (managedTemplates, error) {
-	var out managedTemplates
-	for i, in := range []struct{ kind, src, what string }{
-		{syncengine.PersonalTemplate, personal, "개인 템플릿을 앱 폴더에 저장하지 못했습니다."},
-		{syncengine.CompanyTemplate, company, "회사 템플릿을 앱 폴더에 저장하지 못했습니다."},
-	} {
-		path, _, changed, err := syncengine.ImportLocalTemplate(dataDir, in.kind, in.src)
-		if err != nil {
-			return out, step(in.what, err)
-		}
-		out.paths[i] = path
-		out.changed = out.changed || changed
+// unsavedCompanyTemplate reports whether the settings page holds a company
+// template that has not been saved yet.
+func (a *app) unsavedCompanyTemplate() bool {
+	p := a.pages[settingsTab]
+	return p != nil && p.form != nil && unsavedCompanyTemplate(p.form().CompanyTemplatePath, a.settings.CompanyTemplatePath)
+}
+
+// leaveSettings runs before another tab replaces the settings tab and
+// reports whether navigation may continue. Unsaved edits are saved, thrown
+// away or kept on the tab, as the user chooses.
+func (a *app) leaveSettings() bool {
+	p := a.pages[settingsTab]
+	if a.tab != settingsTab || !p.hasUnsavedChanges() {
+		return true
 	}
-	return out, nil
-}
-
-// apply replaces form paths with their managed copies. A path that a pull
-// changed after the form was shown no longer equals the form value and wins.
-func (m managedTemplates) apply(next *domain.AppSettings, form [2]string) {
-	for i, path := range []*string{&next.PersonalTemplatePath, &next.CompanyTemplatePath} {
-		if *path == form[i] {
-			*path = m.paths[i]
-		}
+	if a.dialog == nil && (!a.main.IsWindowVisible() || a.main.IsIconic()) {
+		// Nobody can answer. Keep the edits for when the window is shown.
+		return true
+	}
+	switch a.ask(settingsUnsavedAsk) {
+	case co.ID_YES:
+		return p.saveForm != nil && p.saveForm()
+	case co.ID_NO:
+		// Rebuilt from the saved settings on the next visit.
+		a.discard(settingsTab)
+		return true
+	default:
+		return false
 	}
 }
 
@@ -486,32 +582,60 @@ func mergeSyncedSettings(next *domain.AppSettings, shown, current domain.AppSett
 	next.AlarmEscalateMinutes = current.AlarmEscalateMinutes
 }
 
-func (a *app) update(repo string, install, auto bool) {
-	if a.installing || a.Isolated {
+// checkUpdate runs a manual check or install with the repository in the form.
+// A repository the user typed is kept right away, so it is not lost when the
+// app restarts before the settings page is saved.
+func (a *app) checkUpdate(repo string, install bool) {
+	if a.activeUpdate != nil {
 		return
 	}
+	repo = domain.NormalizeUpdateRepository(repo)
+	if repo != a.settings.UpdateRepository && a.store != nil && !a.syncBusy {
+		if err := a.store.UpdateSettings(func(current *domain.AppSettings) { current.UpdateRepository = repo }); err != nil {
+			a.warn(step(updateRepoFailed, err))
+			return
+		}
+		a.settings.UpdateRepository = repo
+	}
+	a.update(repo, install, false)
+}
+
+type updateRun struct {
+	ctx               context.Context
+	cancel            context.CancelFunc
+	install, applying bool
+	saveError         string
+}
+
+func (a *app) updateMessage(text string) {
+	a.updateStatus = text
+	a.message(text)
+	if p := a.pages[settingsTab]; p != nil && p.refresh != nil {
+		p.refresh()
+	}
+}
+
+func (a *app) update(repo string, install, auto bool) {
+	if a.activeUpdate != nil || a.Isolated || a.restoring {
+		return
+	}
+	repo = domain.NormalizeUpdateRepository(repo)
 	key, err := base64.StdEncoding.DecodeString(a.UpdateKey)
 	if err != nil || len(key) != ed25519.PublicKeySize {
 		if !auto {
-			a.warn(ko("이 빌드에는 업데이트 서명 확인용 공개 키가 없어 업데이트를 확인할 수 없습니다."))
+			a.warn(ko(updateNoKey))
 		}
 		return
 	}
-	if repo == "" {
-		if !auto {
-			a.warn(ko("업데이트를 확인하려면 GitHub 저장소(owner/repo)를 입력해 주세요."))
-		}
+	if install && (!a.confirm(updateConfirm) || !a.flush()) {
 		return
 	}
-	client := updater.Client{Repository: repo, PublicKey: key}
-	if install {
-		if !a.confirm("서명을 확인한 뒤 업데이트를 설치하고 프로그램을 다시 시작할까요?") || !a.flush() {
-			return
-		}
-		a.installing = true
-		a.main.EnableWindow(false)
-	}
-	a.message("업데이트 확인 중…")
+	ctx, cancel := context.WithTimeout(a.ctx, updater.InstallTimeout)
+	run := &updateRun{ctx: ctx, cancel: cancel, install: install}
+	a.activeUpdate = run
+	a.updateMessage(updateChecking)
+	client := updater.Client{Repository: repo, PublicKey: key, LogPath: filepath.Join(a.DataDir, "logs", "updater.log")}
+	client.Progress = a.updateProgress(run)
 	a.background(func() func() {
 		var m updater.Manifest
 		var err error
@@ -519,38 +643,68 @@ func (a *app) update(repo string, install, auto bool) {
 			var exe string
 			exe, err = os.Executable()
 			if err == nil {
-				err = client.Install(a.ctx, a.version, exe, nil)
+				err = client.Install(ctx, a.version, exe, nil)
 			}
 		} else {
-			m, err = client.Check(a.ctx, a.version)
+			m, err = client.Check(ctx, a.version)
 		}
-		return func() {
-			if install {
-				a.installing = false
-				a.main.EnableWindow(true)
-			}
-			if err != nil {
-				if auto {
-					if errors.Is(err, updater.ErrVersion) {
-						a.message("")
-						return
-					}
-				}
-				context := "업데이트를 확인하지 못했습니다."
-				if install {
-					context = "업데이트를 설치하지 못했습니다."
-				}
-				if errors.Is(err, updater.ErrVersion) {
-					context = ""
-				}
-				a.message(friendlyErrorKO(context, err))
-				return
-			}
-			if install {
-				a.exit()
-				return
-			}
-			a.message("새 버전 " + m.Version + "을(를) 설치할 수 있습니다. 설정 → 업데이트에서 설치하세요.")
-		}
+		return func() { a.finishUpdate(run, auto, m, err) }
 	})
+}
+
+func (a *app) finishUpdate(run *updateRun, auto bool, m updater.Manifest, err error) {
+	run.cancel()
+	a.activeUpdate = nil
+	switch {
+	case run.saveError != "":
+		a.updateMessage(run.saveError)
+	case err != nil:
+		a.updateMessage(updateErrorKO(err, run.install, auto))
+	case run.install:
+		// Exit explicitly. WM_CLOSE may only hide the window in the tray.
+		a.updateMessage("")
+		a.exit()
+	default:
+		a.updateMessage(updateAvailableKO(m.Version))
+	}
+}
+
+func (a *app) updateProgress(run *updateRun) updater.ProgressFunc {
+	var last updater.Stage
+	var sent time.Time
+	return func(p updater.Progress) {
+		if p.Stage == last && time.Since(sent) < 150*time.Millisecond && (p.BytesTotal <= 0 || p.BytesDone != p.BytesTotal) {
+			return
+		}
+		last, sent = p.Stage, time.Now()
+		if p.Stage != updater.Applying {
+			a.post(func() {
+				if a.activeUpdate == run && run.ctx.Err() == nil {
+					a.updateStatus = updateProgressKO(p)
+					a.message(a.updateStatus)
+				}
+			})
+			return
+		}
+		// Let the UI process earlier cancellations and save edits made during
+		// the download before the worker crosses the rename boundary.
+		ready := make(chan struct{})
+		a.post(func() {
+			defer close(ready)
+			if run.ctx.Err() != nil {
+				return
+			}
+			if !a.flush() {
+				run.saveError = a.status
+				run.cancel()
+				return
+			}
+			run.applying = true
+			a.updateMessage(updateProgressKO(p))
+		})
+		select {
+		case <-ready:
+		case <-run.ctx.Done():
+		}
+	}
 }

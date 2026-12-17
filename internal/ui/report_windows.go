@@ -123,9 +123,16 @@ func (a *app) generate() {
 		day = a.draft.Date
 	}
 	if s.CompanyTemplatePath == "" {
-		a.warn(ko("회사 템플릿(.xlsx) 파일을 먼저 선택해 주세요. 설정 → 템플릿에서 선택한 뒤 저장하면 됩니다."))
+		msg := ko("회사 템플릿(.xlsx) 파일을 먼저 선택해 주세요. 설정 → 템플릿에서 선택한 뒤 저장하면 됩니다.")
+		if a.unsavedCompanyTemplate() {
+			// Picked on the settings page but never saved.
+			msg = ko(templateUnsavedHint)
+		}
+		a.warn(msg)
 		a.navigate(settingsTab)
-		a.pages[settingsTab].selectGroup(1)
+		if p := a.pages[settingsTab]; p != nil && a.tab == settingsTab {
+			p.selectGroup(1)
+		}
 		return
 	}
 	if a.draft != nil && a.review.folder == "" && !a.confirm("검토 중인 초안을 새 초안으로 바꿀까요?") {

@@ -59,6 +59,61 @@ func step(what string, err error) error {
 
 const fallbackKO = "작업을 완료하지 못했습니다. 입력한 내용과 파일을 확인한 뒤 다시 시도해 주세요."
 
+const (
+	updateCheck      = "업데이트 확인"
+	updateInstall    = "업데이트 설치"
+	updateCancel     = "설치 취소"
+	updateChecking   = "업데이트 확인 중..."
+	updateCanceling  = "업데이트 설치 취소 중..."
+	updateCanceled   = "업데이트 설치를 취소했습니다."
+	updateConfirm    = "서명을 확인한 뒤 업데이트를 설치하고 프로그램을 다시 시작할까요?"
+	updateNoKey      = "이 빌드에는 업데이트 서명 확인용 공개 키가 없어 업데이트를 확인할 수 없습니다."
+	updateIsolated   = "테스트 환경에서는 업데이트를 설치할 수 없습니다."
+	updateRepoFailed = "GitHub 저장소 설정을 저장하지 못했습니다."
+)
+
+func updateProgressKO(p updater.Progress) string {
+	switch p.Stage {
+	case updater.Downloading:
+		const prefix = "업데이트 다운로드 중..."
+		const mb = 1 << 20
+		done := float64(p.BytesDone) / mb
+		if p.BytesTotal > 0 {
+			return fmt.Sprintf("%s %d%% (%.1f / %.1f MB)", prefix, p.BytesDone*100/p.BytesTotal, done, float64(p.BytesTotal)/mb)
+		}
+		if p.BytesDone > 0 {
+			return fmt.Sprintf("%s %.1f MB", prefix, done)
+		}
+		return prefix
+	case updater.Verifying:
+		return "서명 및 무결성 검증 중..."
+	case updater.Applying:
+		return "업데이트 적용 및 재시작 중..."
+	default:
+		return updateChecking
+	}
+}
+
+func updateErrorKO(err error, install, auto bool) string {
+	switch {
+	case errors.Is(err, updater.ErrVersion):
+		if auto {
+			return ""
+		}
+		return friendlyErrorKO("", err)
+	case install && errors.Is(err, context.Canceled):
+		return updateCanceled
+	case install:
+		return friendlyErrorKO("업데이트를 설치하지 못했습니다.", err)
+	default:
+		return friendlyErrorKO("업데이트를 확인하지 못했습니다.", err)
+	}
+}
+
+func updateAvailableKO(version string) string {
+	return "새 버전 " + version + "을(를) 설치할 수 있습니다. 설정 → 업데이트에서 설치하세요."
+}
+
 // Template settings messages. They live here, not in a *_windows.go file, so
 // the Korean text checks in errors_ko_test.go compile on every platform.
 const (
@@ -66,6 +121,17 @@ const (
 	templatesSaved        = "● 설정과 템플릿이 로컬 및 서버에 저장되었습니다."
 	templateUploadFailed  = "로컬에 저장되었으나 템플릿 업로드에 실패했습니다."
 	templateUploadContext = "템플릿을 로컬에 저장했으나 서버에 업로드하지 못했습니다."
+)
+
+// Settings save and unsaved-change messages.
+const (
+	personalTemplateMissingAsk = "개인 템플릿(.md) 파일을 찾을 수 없습니다. 개인 템플릿 경로를 비우고 나머지 설정을 저장할까요?"
+	companyTemplateMissing     = "회사 템플릿(.xlsx) 파일을 찾을 수 없습니다. 다시 선택해 주세요."
+	settingsSaveBusy           = "동기화 작업이 끝난 뒤 저장해 주세요. 설정은 아직 저장되지 않았습니다."
+	settingsSaveUpdating       = "업데이트를 설치하는 중에는 설정을 저장할 수 없습니다. 설정은 아직 저장되지 않았습니다."
+	settingsUnsavedAsk         = "저장하지 않은 설정 변경이 있습니다. 지금 저장할까요?\n\n[예] 저장 후 이동 · [아니요] 변경 내용 버리고 이동 · [취소] 설정에 머무르기"
+	templateUnsavedHint        = "설정 → 템플릿에 저장되지 않은 변경이 있습니다. [저장]을 눌러 주세요."
+	templateUnsavedSuffix      = " · 저장 전"
 )
 
 // FriendlyErrorKO is friendlyErrorKO for callers outside the package.

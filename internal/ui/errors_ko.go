@@ -202,6 +202,8 @@ func explainKO(err error) string {
 			return flowAuth
 		case code == "flow_rate_limited" || pb.Status == 429 && strings.Contains(pb.Path, "/flow/"):
 			return flowLimit
+		case code == "shw_keys_encryption_required":
+			return "서버에 API 키 암호화가 설정되지 않아 키를 서버에 저장하지 않았습니다. 서버 관리자에게 암호화 키 설정을 요청해 주세요."
 		case code == "flow_not_found":
 			// Upstream Flow 404, not a missing PocketBase route.
 			return "요청한 Flow 채팅방 또는 일정을 찾을 수 없습니다."

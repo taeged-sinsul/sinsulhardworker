@@ -40,6 +40,9 @@
 // Optional environment variables:
 //   SHW_S3_BUCKET               - archive bucket (default "shw-archive")
 //   SHW_WATCHER_ALLOW_PRIVATE   - "1" allows private/loopback watcher hosts
+//   SHW_WATCHER_ALLOWED_HOSTS   - comma list ("example.com,*.go.kr"); when set,
+//                                 watchers may fetch only these hosts. Strongly
+//                                 recommended: DNS and redirects are unchecked.
 
 function __shwWatchersEngine(e) {
     const LOCK_KEY = "watchers_tick"
@@ -334,31 +337,99 @@ function __shwWatchersEngine(e) {
     // ---------------------------------------------------------------
     // HTTP helpers
     // ---------------------------------------------------------------
-    function isPrivateHost(host) {
-        const h = host.toLowerCase().replace(/^\[|\]$/g, "")
-        if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true
-        if (h.indexOf(":") !== -1) {
-            // IPv6 literal: loopback, unspecified, link-local, unique-local, v4-mapped
-            return h === "::1" || h === "::" || /^fe[89ab]/.test(h) || /^f[cd]/.test(h) || h.indexOf("::ffff:") === 0
+    // BEGIN shw_url_guard (extracted verbatim by server/pocketbase/test)
+    // The JSVM cannot resolve DNS or turn off redirects in $http.send, so a
+    // public-looking name that resolves to a private address, or a public URL
+    // that redirects to one, cannot be detected here. Literal checks below
+    // close the address-encoding tricks; SHW_WATCHER_ALLOWED_HOSTS is the real
+    // boundary and should be set on any shared server.
+    const REBIND_SUFFIXES = ["nip.io", "sslip.io", "xip.io", "localtest.me", "lvh.me", "traefik.me", "vcap.me", "lacolhost.com", "localhost.run", "ngrok.io"]
+
+    function isPrivateV4(p) {
+        const a = p[0]
+        const b = p[1]
+        return a === 0 || a === 10 || a === 127 || a >= 224 ||
+            (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+            (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) ||
+            (a === 192 && b === 0 && p[2] === 0) || (a === 198 && (b === 18 || b === 19))
+    }
+
+    // Returns an error message, or "" when the host may be fetched.
+    function hostProblem(host, allowPrivate) {
+        let h = String(host || "").toLowerCase()
+        if (h.charAt(0) === "[") {
+            // IPv6 literals are never needed for a board and have too many
+            // aliases for private ranges (mapped, compatible, NAT64, zones).
+            return allowPrivate ? "" : "IPv6 address hosts are not allowed"
         }
-        const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
-        if (!m) return false
-        const a = parseInt(m[1], 10)
-        const b = parseInt(m[2], 10)
-        return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
+        h = h.replace(/\.$/, "")
+        if (!h || h.length > 253 || !/^[a-z0-9.-]+$/.test(h) || h.indexOf("..") !== -1) {
+            return "invalid host name"
+        }
+        const labels = h.split(".")
+        const last = labels[labels.length - 1]
+        if (/^(0x[0-9a-f]*|[0-9]+)$/.test(last)) {
+            // Numeric host: accept only a canonical dotted quad. Decimal
+            // (2130706433), hex (0x7f.1), octal (0177.0.0.1) and short forms
+            // (127.1) are other spellings of the same addresses.
+            const m = /^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$/.exec(h)
+            if (!m) return "non-canonical IP address hosts are not allowed"
+            const p = [m[1], m[2], m[3], m[4]].map((x) => parseInt(x, 10))
+            if (p.some((x) => x > 255)) return "invalid IP address"
+            return !allowPrivate && isPrivateV4(p) ? "private/loopback hosts are not allowed" : ""
+        }
+        if (allowPrivate) return ""
+        if (h === "localhost" || /\.(localhost|local|internal|lan|home|corp|intranet|arpa)$/.test(h) || labels.length < 2) {
+            return "private/loopback hosts are not allowed"
+        }
+        for (const suffix of REBIND_SUFFIXES) {
+            if (h === suffix || h.endsWith("." + suffix)) return "wildcard DNS hosts are not allowed"
+        }
+        return ""
+    }
+
+    function allowedHosts() {
+        return String($os.getenv("SHW_WATCHER_ALLOWED_HOSTS") || "")
+            .split(",")
+            .map((x) => x.trim().toLowerCase().replace(/\.$/, ""))
+            .filter((x) => x !== "")
+    }
+
+    // "example.com" matches only that host; "*.example.com" matches its
+    // subdomains but not example.com itself.
+    function hostAllowed(h, list) {
+        h = h.toLowerCase().replace(/\.$/, "")
+        for (const pattern of list) {
+            if (pattern.indexOf("*.") === 0 ? h.endsWith(pattern.substring(1)) : h === pattern) return true
+        }
+        return false
     }
 
     function checkUrl(url) {
-        const m = /^(https?):\/\/([^\/?#@\s]+)(?:[\/?#]|$)/i.exec(String(url || ""))
-        if (!m || /\s/.test(url) || url.length > 2048) {
+        url = String(url || "")
+        const m = /^(https?):\/\/([^\/?#@\s\\]+)(?:[\/?#]|$)/i.exec(url)
+        if (!m || /[\s\\]/.test(url) || url.length > 2048) {
             throw new Error("invalid URL (only http/https are allowed)")
         }
-        const host = m[2].replace(/:\d+$/, "")
-        if (($os.getenv("SHW_WATCHER_ALLOW_PRIVATE") || "") !== "1" && isPrivateHost(host)) {
-            throw new Error("private/loopback hosts are not allowed")
+        const authority = m[2]
+        let host = authority
+        const port = /^(\[[^\]]*\]|[^:]*)(?::(\d{1,5}))?$/.exec(authority)
+        if (!port || (port[2] && (parseInt(port[2], 10) < 1 || parseInt(port[2], 10) > 65535))) {
+            throw new Error("invalid URL port")
+        }
+        host = port[1]
+        const allowPrivate = ($os.getenv("SHW_WATCHER_ALLOW_PRIVATE") || "") === "1"
+        const problem = hostProblem(host, allowPrivate)
+        if (problem) {
+            throw new Error(problem)
+        }
+        const list = allowedHosts()
+        if (list.length > 0 && !hostAllowed(host, list)) {
+            throw new Error("host is not in SHW_WATCHER_ALLOWED_HOSTS: " + host)
         }
         return url
     }
+    // END shw_url_guard
 
     function originOf(u) {
         const m = /^(https?:\/\/[^\/?#]+)/i.exec(String(u || ""))
@@ -1074,6 +1145,17 @@ function __shwWatchersEngine(e) {
             throw new NotFoundError("Unknown SHW route.")
     }
 }
+
+onBootstrap((e) => {
+    e.next()
+    if (!String($os.getenv("SHW_WATCHER_ALLOWED_HOSTS") || "").trim()) {
+        $app.logger().warn(
+            "[shw] SHW_WATCHER_ALLOWED_HOSTS is not set: any signed-in user can point a watcher at any public host, " +
+            "and DNS names or redirects that lead to private addresses cannot be blocked. Set it on shared servers.",
+            "component", "shw_watchers",
+        )
+    }
+})
 
 cronAdd("shw_watchers_tick", "*/15 * * * *", __shwWatchersEngine)
 

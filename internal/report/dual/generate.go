@@ -242,7 +242,7 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 	personalIn := ai.PersonalInput{
 		Date: in.Date.Format(time.DateOnly), Weekday: d.Weekday, DayNumber: d.DayNumber, RolloverSummary: d.RolloverSummary,
 		RawNotes: in.RawNotes, Items: in.Items, CarryOver: carryText, PreviousJournal: prevText, Template: in.PersonalTemplate,
-		OvertimeSection: ledger.Render(), OvertimeMinutes: ledger.ConfirmedTotal(),
+		OvertimeSection: ledger.Render(), OvertimeMinutes: ledger.ConfirmedTotal(), Privacy: &cfg,
 	}
 	offlineJournal := func() string {
 		j := markdown.BuildJournal(offlineJournalData(in, d))

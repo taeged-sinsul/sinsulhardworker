@@ -10,18 +10,19 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sinsulhardworker/internal/updater"
 	"strings"
 	"time"
 
 	"github.com/rodrigocfd/windigo/co"
 	"github.com/rodrigocfd/windigo/win"
+
 	"sinsulhardworker/internal/domain"
 	platform "sinsulhardworker/internal/platform/windows"
 	"sinsulhardworker/internal/report/xlsx"
 	"sinsulhardworker/internal/store/sqlite"
 	syncengine "sinsulhardworker/internal/sync"
 	"sinsulhardworker/internal/ui"
+	"sinsulhardworker/internal/updater"
 )
 
 var version = "dev"
@@ -109,6 +110,11 @@ func run() error {
 	}
 	if release != nil {
 		defer release()
+	}
+	if !isolated && release != nil {
+		if err = importPhase0(name, dir); err != nil {
+			return err
+		}
 	}
 	store, err := sqlite.Open(filepath.Join(dir, "work.db"))
 	if err != nil {
@@ -206,4 +212,24 @@ func export(s *sqlite.Store, template, path, sheet string) error {
 		os.Remove(path)
 	}
 	return err
+}
+
+// importPhase0 copies a Phase 0 database from LocalAppData on the first
+// launch that has no database yet. The old file is left in place.
+func importPhase0(name, dir string) error {
+	base, err := os.UserCacheDir() // %LocalAppData% on Windows
+	if err != nil {
+		return nil
+	}
+	dst := filepath.Join(dir, "work.db")
+	for _, src := range []string{filepath.Join(base, name, "data", "work.db"), filepath.Join(base, name, "work.db")} {
+		copied, err := sqlite.ImportLegacy(src, dst)
+		if err != nil {
+			return fmt.Errorf("이전 버전 데이터베이스(%s)를 옮기지 못했습니다. 이 파일의 이름을 바꾸면 새 데이터베이스로 시작합니다: %w", src, err)
+		}
+		if copied {
+			return nil
+		}
+	}
+	return nil
 }

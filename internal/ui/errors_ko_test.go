@@ -150,6 +150,12 @@ func TestPocketBaseErrorsKO(t *testing.T) {
 			t.Errorf("%d: %s", code, got)
 		}
 	}
+	keysErr := &pbclient.APIError{Status: 503, Path: "/api/shw/keys", Message: "raw", Data: map[string]any{"code": "shw_keys_encryption_required"}}
+	if got := friendlyErrorKO("", keysErr); !strings.Contains(got, "암호화") {
+		t.Errorf("keys encryption: %s", got)
+	} else {
+		assertKorean(t, got)
+	}
 	for _, err := range []error{syncengine.ErrUnauthorized, syncengine.ErrAuthNeeded, syncengine.ErrConflict, sqlite.ErrAccountMismatch, pbclient.ErrNotAuthenticated, errors.New("invalid PocketBase URL"), errors.New("pbclient: identity and password are required"), errors.New("template SHA-256 mismatch"), errors.New("pbclient: network offline")} {
 		got := friendlyErrorKO("", err)
 		assertKorean(t, got)

@@ -9,8 +9,9 @@
 //        keys.flow is ONLY the caller's own saved shw_user_keys.flow_api_key
 //        (flowSource "user" | ""); the SHW_FLOW_API_KEY env fallback is never exported.
 //   PUT  /api/shw/keys                   (users auth)  { openai?, gemini?, flow? }
-//        omitted/null = untouched, "" = clear, non-empty = store (sealed when
-//        SHW_KEYS_ENC_KEY is set) -> { ok, hasOpenAI, hasGemini, hasFlow, *Source }
+//        omitted/null = untouched, "" = clear, non-empty = store sealed with
+//        SHW_KEYS_ENC_KEY (503 shw_keys_encryption_required when it is not set,
+//        unless SHW_ALLOW_PLAINTEXT_KEYS=1) -> { ok, hasOpenAI, hasGemini, hasFlow, *Source }
 //   POST /api/shw/sync/push              (users auth)
 //   GET  /api/shw/sync/pull              (users auth)  ?cursor=0&limit=200
 //   GET  /api/shw/sync/snapshot/full     (users auth)
@@ -24,9 +25,14 @@
 // Optional environment variables (never logged):
 //   SHW_OPENAI_API_KEY / SHW_GEMINI_API_KEY - fallback AI keys when the user
 //                                             has not saved their own keys.
-//   SHW_KEYS_ENC_KEY                        - exactly 32 chars; when set, keys
-//                                             saved from the app are AES-256
-//                                             encrypted at rest.
+//   SHW_KEYS_ENC_KEY                        - exactly 32 chars. Required to save
+//                                             keys from the app: they are AES-256
+//                                             encrypted at rest, and plaintext
+//                                             keys left by older versions are
+//                                             sealed on the next start.
+//   SHW_ALLOW_PLAINTEXT_KEYS                - "1" keeps the old behaviour of
+//                                             storing keys unencrypted when
+//                                             SHW_KEYS_ENC_KEY is not set.
 //   SHW_SNAPSHOT_KEEP                       - DB snapshots kept per device (default 5).
 
 routerAdd("GET", "/api/shw/health", (e) => {
@@ -189,7 +195,10 @@ function __shwSyncApiHandler(e) {
         }
         const k = encKey()
         if (!k) {
-            return plain
+            if (($os.getenv("SHW_ALLOW_PLAINTEXT_KEYS") || "") === "1") {
+                return plain
+            }
+            throw new ApiError(503, "서버에 키 암호화(SHW_KEYS_ENC_KEY)가 설정되지 않아 API 키를 저장하지 않았습니다. 서버 관리자에게 문의하세요.", { code: "shw_keys_encryption_required" })
         }
         return ENC_PREFIX + $security.encrypt(toBytes(plain), k)
     }
@@ -689,6 +698,53 @@ routerAdd("PUT", "/api/shw/keys", __shwSyncApiHandler, $apis.requireAuth("users"
 routerAdd("POST", "/api/shw/sync/push", __shwSyncApiHandler, $apis.requireAuth("users"), $apis.bodyLimit(5 * 1024 * 1024))
 routerAdd("GET", "/api/shw/sync/pull", __shwSyncApiHandler, $apis.requireAuth("users"))
 routerAdd("GET", "/api/shw/sync/snapshot/full", __shwSyncApiHandler, $apis.requireAuth("users"))
+
+// Seal plaintext keys saved before SHW_KEYS_ENC_KEY was configured, and warn
+// when keys cannot be saved encrypted.
+onBootstrap((e) => {
+    e.next()
+    const ENC_PREFIX = "enc:v1:"
+    const FIELDS = ["openai_api_key", "gemini_api_key", "flow_api_key"]
+    const k = $os.getenv("SHW_KEYS_ENC_KEY") || ""
+    if (k.length !== 32) {
+        const plaintext = ($os.getenv("SHW_ALLOW_PLAINTEXT_KEYS") || "") === "1"
+        $app.logger().warn(
+            k ? "[shw] SHW_KEYS_ENC_KEY must be exactly 32 characters; saving API keys is refused."
+                : plaintext ? "[shw] SHW_KEYS_ENC_KEY is not set; API keys are stored unencrypted (SHW_ALLOW_PLAINTEXT_KEYS=1)."
+                    : "[shw] SHW_KEYS_ENC_KEY is not set; saving API keys from the app is refused.",
+            "component", "shw_sync",
+        )
+        return
+    }
+    let records = []
+    try {
+        records = $app.findAllRecords("shw_user_keys")
+    } catch (_) {
+        return // collection not created yet
+    }
+    let sealed = 0
+    for (const rec of records) {
+        let changed = false
+        for (const f of FIELDS) {
+            const v = rec.getString(f)
+            if (v && v.indexOf(ENC_PREFIX) !== 0) {
+                rec.set(f, ENC_PREFIX + $security.encrypt(toBytes(v), k))
+                changed = true
+            }
+        }
+        if (changed) {
+            try {
+                $app.save(rec)
+                sealed++
+            } catch (err) {
+                $app.logger().error("[shw] sealing stored API keys failed", "component", "shw_sync", "record", rec.id)
+            }
+        }
+    }
+    if (sealed > 0) {
+        $app.logger().info("[shw] sealed plaintext API keys", "component", "shw_sync", "records", sealed)
+    }
+})
 
 // Keep only the newest N DB snapshots per (owner, device) to bound storage.
 onRecordAfterCreateSuccess((e) => {

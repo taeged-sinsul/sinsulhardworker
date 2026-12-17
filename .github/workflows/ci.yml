@@ -1,4 +1,6 @@
 name: CI
+# Manual only (see 34d1286). Release tags run the same Windows and server
+# tests as gates before building, in release.yml.
 on:
   workflow_dispatch:
 permissions:
@@ -25,3 +27,11 @@ jobs:
           go-version-file: go.mod
       - run: go test -count=1 ./...
       - run: go vet ./...
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test server/pocketbase/test/*.test.mjs

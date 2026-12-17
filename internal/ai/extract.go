@@ -136,7 +136,8 @@ type CompanyInput struct {
 	ColumnDMode     ColumnDMode
 }
 
-// PersonalInput is everything Call A receives (full raw material).
+// PersonalInput is the raw material for Call A. Personal redacts private
+// lines before the request is built (see RedactPersonal).
 type PersonalInput struct {
 	Date            string // YYYY-MM-DD
 	Weekday         string // 월..일, computed in Go
@@ -149,6 +150,8 @@ type PersonalInput struct {
 	Template        string // user's template.md guide (optional)
 	OvertimeSection string // deterministic section 7 body to embed verbatim
 	OvertimeMinutes int    // deterministic confirmed month total
+	// Privacy overrides the layer-1 rules; nil uses DefaultPrivacyConfig.
+	Privacy *PrivacyConfig
 }
 
 // PersonalResult is the Call A output.
@@ -371,16 +374,27 @@ func (e Extractor) Company(ctx context.Context, in CompanyInput) (*CompanyReport
 	return ParseCompany(resp.Text)
 }
 
-// Personal runs Call A.
+// Personal runs Call A. Private lines are withheld from the provider and
+// appended to the returned Markdown locally.
 func (e Extractor) Personal(ctx context.Context, in PersonalInput) (*PersonalResult, error) {
 	if e.Client == nil {
 		return nil, ErrNoClient
 	}
-	resp, err := e.Client.Generate(ctx, e.tune(PersonalRequest(in)))
+	cfg := DefaultPrivacyConfig()
+	if in.Privacy != nil {
+		cfg = *in.Privacy
+	}
+	safe, withheld := RedactPersonal(in, cfg)
+	resp, err := e.Client.Generate(ctx, e.tune(PersonalRequest(safe)))
 	if err != nil {
 		return nil, err
 	}
-	return ParsePersonal(resp.Text)
+	r, err := ParsePersonal(resp.Text)
+	if err != nil {
+		return nil, err
+	}
+	r.Markdown = AppendWithheld(r.Markdown, withheld)
+	return r, nil
 }
 
 var columnDKeywords = map[string][]string{

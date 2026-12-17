@@ -126,9 +126,12 @@ PocketBase(v0.40.x) 스키마와 훅입니다.
       → Cloudflare Tunnel 뒤에서도 실제 클라이언트 IP 기준으로 rate limit/로그 동작.
 - [ ] **Settings → Rate limits** 활성화, `*:auth` 규칙 엄격하게 유지.
 - [ ] `shw-archive` 버킷이 **Private** 인지 확인.
-- [ ] (권장) `SHW_KEYS_ENC_KEY`(정확히 32자) 설정 → 앱/콘솔에서 저장한 AI·Flow 키를 AES-256으로 암호화 보관.
+- [ ] (필수) `SHW_KEYS_ENC_KEY`(정확히 32자) 설정 → 앱에서 저장한 AI·Flow 키를 AES-256으로 암호화 보관.
+      없으면 앱의 키 저장(`PUT /api/shw/keys`)이 `503 shw_keys_encryption_required` 로 거부됩니다.
+      설정 후 재시작하면 예전 버전이 평문으로 남긴 키도 자동으로 봉인됩니다.
+- [ ] (필수) `SHW_WATCHER_ALLOWED_HOSTS` 에 감시할 사이트만 등록 → 로그인한 사용자가 감시기로 내부망 주소를 조회하지 못하게 막습니다.
 
-## 4. 환경 변수 (모두 선택)
+## 4. 환경 변수
 
 서버 프로세스 환경(예: 인스턴스의 `instance.env`)에 설정합니다. 값은 로그나 API 응답으로 노출되지 않습니다.
 
@@ -136,10 +139,12 @@ PocketBase(v0.40.x) 스키마와 훅입니다.
 | --- | --- |
 | `SHW_S3_BUCKET` | 기본 버킷 이름 (기본 `shw-archive`) |
 | `SHW_OPENAI_API_KEY` / `SHW_GEMINI_API_KEY` | 사용자가 앱에서 키를 저장하지 않았을 때 쓰는 대체 AI 키 |
-| `SHW_KEYS_ENC_KEY` | 정확히 32자. 저장 키 암호화 (분실 시 저장된 키 복호화 불가 → 다시 저장) |
+| `SHW_KEYS_ENC_KEY` | 정확히 32자. 앱에서 키를 저장하려면 필요. 저장 키 암호화, 시작할 때 평문 키 자동 봉인 (분실 시 저장된 키 복호화 불가 → 다시 저장) |
+| `SHW_ALLOW_PLAINTEXT_KEYS` | `1` 이면 `SHW_KEYS_ENC_KEY` 없이도 키를 평문으로 저장 (예전 동작, 권장하지 않음) |
 | `SHW_SNAPSHOT_KEEP` | 기기별로 보관할 DB 스냅샷 개수 (기본 5) |
 | `SHW_FLOW_API_BASE` | Flow Open API 베이스 URL (기본 `https://api.flow.team`) |
 | `SHW_FLOW_API_KEY` | 서버 대체 Flow 키. 사용자별 `shw_user_keys.flow_api_key` 가 있으면 그것이 우선. **어떤 응답에도 포함되지 않음** (bootstrap 포함) |
+| `SHW_WATCHER_ALLOWED_HOSTS` | 쉼표 목록 (`example.com,*.go.kr`). 설정하면 감시기는 이 호스트만 조회. `*.go.kr` 은 하위 도메인만, `go.kr` 은 그 호스트만 일치. 없으면 시작할 때 경고 로그 |
 | `SHW_WATCHER_ALLOW_PRIVATE` | `1` 이면 감시기가 사설/루프백 호스트도 조회 (기본: 차단) |
 
 > v0.3.2 부터 `SHW_FLOW_ITEMS_PATH` / `SHW_FLOW_PUBLISH_PATH` / `SHW_FLOW_AUTH_HEADER` / `SHW_FLOW_AUTH_SCHEME` 는
@@ -184,6 +189,10 @@ AI·Flow 키는 앱 설정에서 저장(`PUT /api/shw/keys` → `shw_user_keys`,
 
 `shw_watcher_configs` 는 본인 CRUD가 허용되어 있어 **관리자 콘솔 또는 앱**에서 직접 만들 수 있습니다.
 특정 사이트용 코드는 없으며, 모든 대상은 레코드 데이터입니다.
+
+**주소 제한**: `http/https` 만 허용하고, 사설·루프백 IP, `localhost`·`.local`·`.internal` 같은 내부 이름,
+IP 변형 표기(`2130706433`, `0x7f000001`, `0177.0.0.1`, `127.1`), IPv6 주소, `nip.io` 같은 와일드카드 DNS 도메인은 거부합니다.
+PocketBase JSVM은 DNS 조회 결과와 리다이렉트를 검사할 수 없으므로, 공용 서버에서는 반드시 `SHW_WATCHER_ALLOWED_HOSTS` 를 설정하세요.
 
 | 필드 | 설명 |
 | --- | --- |
@@ -308,3 +317,16 @@ SSH:
 `shw_*` 컬렉션과 데이터가 삭제됩니다 (`down 1` 은 Flow 캐시 6개만, `down 2` 는 phase3 까지 삭제).
 버킷에 기록된 파일(`<pb_data>/buckets/...`)은 삭제되지 않으므로 필요하면 S3 Storage 콘솔에서 정리하세요.
 실행 전에 반드시 백업하세요.
+
+## 9. 테스트
+
+Node.js 22 이상에서 저장소 루트 기준으로 실행합니다. PocketBase 없이 돌아갑니다.
+
+```bash
+node --test server/pocketbase/test/*.test.mjs
+```
+
+- `schema_parity.test.mjs`: `pb_migrations/*.js` 와 `pb_hooks/shw_schema.pb.js` 가 같은 컬렉션·필드·규칙·인덱스를 만드는지 비교합니다. 한쪽만 고치면 실패합니다.
+- `watchers_url.test.mjs`: 감시기 주소 제한(`shw_url_guard` 구간)을 검사합니다.
+
+릴리스 태그 워크플로우는 이 테스트와 Windows `go test`·`go vet` 이 통과해야 빌드합니다.

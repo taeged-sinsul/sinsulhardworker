@@ -12,7 +12,10 @@ go test -count=1 ./...
 go vet ./...
 go generate ./cmd/sinsulhardworker
 go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.3.5" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
+node --test server/pocketbase/test/*.test.mjs
 ```
+
+The CI workflow runs only when started manually. Release tags build only after the Windows `go test` and `go vet` job and the PocketBase hook tests pass.
 
 On Linux run the same tests and generation with `CGO_ENABLED=0` exported. Set `GOOS=windows GOARCH=amd64` for the cross-build. Generation runs pinned go-winres and places the ignored resource object beside the main package.
 
@@ -20,7 +23,7 @@ On Linux run the same tests and generation with `CGO_ENABLED=0` exported. Set `G
 
 The first normal launch enables login startup in the current user's Run key unless Windows Startup Apps has disabled it. The default command includes `--tray`. To change this, use General settings or run `--startup off` or `--startup on`. Click the tray icon to restore the window. Right-click and choose 종료 to exit.
 
-The database is `%APPDATA%\SinsulHardWorker\data\work.db`. Daily snapshots in the adjacent `backups` folder retain seven days. Phase 0 databases in LocalAppData are not moved automatically. To use an earlier database, exit the app and copy it to the new location before first launch. Opening it upgrades the schema to v4.
+The database is `%APPDATA%\SinsulHardWorker\data\work.db`. Daily snapshots in the adjacent `backups` folder retain seven days. If no database exists there yet, the first normal launch copies a Phase 0 database from `%LOCALAPPDATA%\SinsulHardWorker\data\work.db` or `%LOCALAPPDATA%\SinsulHardWorker\work.db` and upgrades the copy to schema v4. The old file stays in place. If the copy fails, the app reports the old file's path; rename that file to start with a new database.
 
 - `--data-dir <path>` runs an isolated instance with its own database, with external service calls, startup changes and updates disabled.
 - `--smoke-test` disables PocketBase and uses a temporary database unless you specify `--data-dir`.
@@ -30,7 +33,7 @@ The database is `%APPDATA%\SinsulHardWorker\data\work.db`. Daily snapshots in th
 
 ## PocketBase sync
 
-Open 설정 → 동기화, check the server address and sign in. Use a server you trust with your work records, templates and AI keys. The app stores the session token with Windows DPAPI and discards the password. Each database stays bound to its original server and user after logout.
+Open 설정 → 동기화, check the server address and sign in. Use a server you trust with your work records, templates and AI keys. The server must set `SHW_KEYS_ENC_KEY` to accept AI and Flow keys from the app. The app stores the session token with Windows DPAPI and discards the password. Each database stays bound to its original server and user after logout.
 
 On sign-in, an empty database restores the server snapshot. Existing records sync through a persistent queue. Automatic sync is enabled by default. Save changes to the checkbox to pause or resume background sync. OpenAI, Gemini and personal Flow key changes saved while signed in are sent to the server even when automatic sync is paused.
 
@@ -52,7 +55,7 @@ Choose a company workbook in Settings → Templates. The default mapping expects
 
 Choose 일지 작성 to generate a new draft. Use 초안 계속 편집 to return to the current in-memory draft. Save writes the Markdown, workbook and JSON sidecar under the configured output root, which defaults to the data directory's `reports` folder. Existing reports receive a shared collision suffix. History previews the journal and links to the export directory.
 
-In Settings → AI, select OpenAI (GPT 6.1 Terra, medium) or Gemini (Gemini 4 Hydrogen, medium) and save. Windows DPAPI protects each provider's key separately. Blank key fields keep the saved keys. If the selected provider has a key, 일지 작성 automatically sends the personal notes and previous journal text to that provider for the personal draft, even if the model field was blank in an earlier version. Without a key for that provider, both drafts are generated offline. Check all company fields before saving. High-severity privacy findings block export.
+In Settings → AI, select OpenAI (GPT 6.1 Terra, medium) or Gemini (Gemini 4 Hydrogen, medium) and save. Windows DPAPI protects each provider's key separately. Blank key fields keep the saved keys. If the selected provider has a key, 일지 작성 automatically sends the personal notes and previous journal text to that provider for the personal draft, even if the model field was blank in an earlier version. Private lines are never sent: lines starting with `~`, `[개인]` or `#private`, lines tagged `#private` or `#개인`, lines between `---private---` and `---end---`, and private work items and item notes. The app adds them back to the draft under 개인 메모 (AI 미전송). Without a key for that provider, both drafts are generated offline. Check all company fields before saving. High-severity privacy findings block export.
 
 ## Updates and verification
 

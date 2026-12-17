@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"sinsulhardworker/internal/ai"
+	"sinsulhardworker/internal/connector/flow"
 	"sinsulhardworker/internal/domain"
 	"sinsulhardworker/internal/remote/pbclient"
 	"sinsulhardworker/internal/report/dual"
@@ -186,6 +187,29 @@ func TestIntegrationErrorsKO(t *testing.T) {
 		assertKorean(t, got)
 		if got == fallbackKO {
 			t.Error(err)
+		}
+	}
+}
+
+func TestFlowErrorsKO(t *testing.T) {
+	for _, tc := range []struct {
+		want string
+		errs []error
+	}{
+		{"Flow API 키 인증에 실패했습니다. 설정에서 개인 API 키를 확인해 주세요.", []error{flow.ErrUnauthorized, errors.New("UNAUTHORIZED_ERROR"), &pbclient.APIError{Status: 502, Data: map[string]any{"code": "flow_auth_failed"}}}},
+		{"현재 Flow 요금제 또는 API 키 권한으로 사용할 수 없는 기능입니다.", []error{flow.ErrForbidden, errors.New("FORBIDDEN_ERROR"), &pbclient.APIError{Status: 502, Data: map[string]any{"code": "flow_auth_failed", "flowCode": "FORBIDDEN_ERROR"}}}},
+		{"Flow API 요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.", []error{flow.ErrRateLimited, errors.New("Flow HTTP 429"), &pbclient.APIError{Path: "/api/shw/flow/chats", Status: 429}}},
+		{"요청한 Flow 채팅방 또는 일정을 찾을 수 없습니다.", []error{
+			&pbclient.APIError{Path: "/api/shw/flow/chats/9/messages", Status: 404, Data: map[string]any{"code": "flow_not_found"}},
+			fmt.Errorf("wrap: %w", &pbclient.APIError{Path: "/api/shw/flow/calendar/events", Status: 404, Data: map[string]any{"code": "flow_not_found"}}),
+		}},
+	} {
+		for _, err := range tc.errs {
+			got := FriendlyErrorKO("", err)
+			if got != tc.want {
+				t.Fatal(got)
+			}
+			assertKorean(t, strings.ReplaceAll(got, "Flow", ""))
 		}
 	}
 }

@@ -13,6 +13,7 @@ const (
 	TokenSecretKey   = "pocketbase_token"
 	OpenAIKey        = "openai_api_key"
 	GeminiKey        = "gemini_api_key"
+	FlowKey          = "flow_api_key"
 	PersonalTemplate = "personal_md"
 	CompanyTemplate  = "company_xlsx"
 )
@@ -40,12 +41,16 @@ type Auth struct {
 	Token  string `json:"-"`
 }
 type Keys struct {
-	OpenAI, Gemini string `json:"-"`
+	OpenAI, Gemini, Flow                   string `json:"-"`
+	OpenAISource, GeminiSource, FlowSource string `json:"-"`
 }
+
+// KeySources reports "user", "env", or "" (unknown or unavailable).
+type KeySources struct{ OpenAI, Gemini, Flow string }
 
 // KeysUpdate omits untouched providers. An explicit empty string clears a key.
 type KeysUpdate struct {
-	OpenAI, Gemini *string `json:"-"`
+	OpenAI, Gemini, Flow *string `json:"-"`
 }
 type Template struct {
 	ID, Collection, Kind, Name, File, SHA256 string

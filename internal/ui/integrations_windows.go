@@ -56,6 +56,7 @@ func (p *page) perform(progress string, work func(context.Context) (string, erro
 	if p.linkBusy {
 		return
 	}
+	owner, group := p.tab, p.active
 	p.linkBusy = true
 	p.message(progress)
 	p.background(func() func() {
@@ -64,20 +65,29 @@ func (p *page) perform(progress string, work func(context.Context) (string, erro
 		msg, err := work(ctx)
 		return func() {
 			p.linkBusy = false
-			if p.pages[linksTab] != p {
+			if p.pages[owner] != p {
 				return
 			}
 			if err == nil && done != nil {
 				done()
 			}
-			if p.tab == linksTab {
+			if p.finished != nil {
+				p.finished()
+			}
+			if p.tab == owner && p.finished == nil {
 				p.refresh()
+			}
+			// Replace our progress text even after navigation, but never overwrite a newer operation.
+			if (p.tab != owner || p.active != group) && p.status != progress {
+				return
 			}
 			if err != nil {
 				p.message(friendlyErrorKO("", err))
 				return
 			}
-			p.message(msg)
+			if msg != "" {
+				p.message(msg)
+			}
 		}
 	})
 }

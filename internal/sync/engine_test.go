@@ -44,7 +44,7 @@ type mock struct {
 }
 
 func server() *mock {
-	return &mock{tokens: make(map[string]bool), files: map[string][]byte{}, boot: Bootstrap{Keys: Keys{rand.Text(), rand.Text()}}}
+	return &mock{tokens: make(map[string]bool), files: map[string][]byte{}, boot: Bootstrap{Keys: Keys{OpenAI: rand.Text(), Gemini: rand.Text()}}}
 }
 
 func (m *mock) issue() Auth {
@@ -95,6 +95,9 @@ func (m *mock) SaveKeys(ctx context.Context, s Session, k KeysUpdate) error {
 	}
 	if k.Gemini != nil {
 		m.boot.Keys.Gemini = *k.Gemini
+	}
+	if k.Flow != nil {
+		m.boot.Keys.Flow = *k.Flow
 	}
 	return nil
 }
@@ -469,7 +472,7 @@ func TestUploadsAndRestore(t *testing.T) {
 	if m.uploads != 2 {
 		t.Fatal("duplicate uploads")
 	}
-	k := Keys{rand.Text(), rand.Text()}
+	k := Keys{OpenAI: rand.Text(), Gemini: rand.Text()}
 	must(t, e.PushKeys(t.Context(), &k.OpenAI, &k.Gemini))
 	must(t, db.SaveDailyNote(domain.DailyNote{Date: day, RawText: "saved"}))
 	_, err := e.SyncNow(t.Context())
@@ -547,5 +550,77 @@ func TestMaterializationCannotUndoCompletion(t *testing.T) {
 	must(t, err)
 	if len(items) != 1 || !items[0].Completed {
 		t.Fatal(items)
+	}
+}
+
+func TestFlowKeyHydrationAndSources(t *testing.T) {
+	m := server()
+	m.boot.Keys.Flow = rand.Text()
+	m.boot.Keys.FlowSource = "user"
+	m.boot.Keys.GeminiSource = "env"
+	e, _, v := device(t, m)
+	result := login(t, e)
+	if !result.Restored || result.Restore.Keys != 3 || string(v[FlowKey]) != m.boot.Keys.Flow || string(v[OpenAIKey]) != m.boot.Keys.OpenAI || string(v[GeminiKey]) != m.boot.Keys.Gemini {
+		t.Fatal("fresh login did not restore three keys")
+	}
+	if got := e.KeySources(); got != (KeySources{OpenAI: "user", Gemini: "env", Flow: "user"}) {
+		t.Fatal(got)
+	}
+	local := rand.Text()
+	v[FlowKey] = []byte(local)
+	for _, tc := range []struct{ source, key string }{{"", ""}, {"env", ""}, {"env", rand.Text()}} {
+		m.boot.Keys.FlowSource, m.boot.Keys.Flow = tc.source, tc.key
+		restore, err := e.RestoreAll(t.Context())
+		must(t, err)
+		if restore.Keys != 2 || string(v[FlowKey]) != local || e.KeySources().Flow != tc.source {
+			t.Fatal("missing or environment key replaced local Flow credential")
+		}
+	}
+	m.boot.Keys.FlowSource, m.boot.Keys.Flow = "", rand.Text()
+	login(t, e)
+	if string(v[FlowKey]) != m.boot.Keys.Flow || e.KeySources().Flow != "user" {
+		t.Fatal("source-less user credential not restored")
+	}
+	must(t, e.Logout())
+	if e.KeySources() != (KeySources{}) {
+		t.Fatal("key sources survived logout")
+	}
+}
+
+func TestThreeProviderPartialKeyUpdates(t *testing.T) {
+	m := server()
+	m.boot.Keys.Flow = rand.Text()
+	e, _, _ := device(t, m)
+	login(t, e)
+	ctx := t.Context()
+	want := m.boot.Keys
+	openAI, gemini, flowKey := rand.Text(), rand.Text(), rand.Text()
+	for _, update := range []KeysUpdate{
+		{Flow: &flowKey}, {OpenAI: &openAI}, {Gemini: &gemini}, {Flow: new(string)}, {OpenAI: new(string), Gemini: new(string)},
+		{OpenAI: &openAI, Gemini: &gemini, Flow: &flowKey},
+	} {
+		if update.Flow != nil {
+			want.Flow = *update.Flow
+		}
+		if update.OpenAI != nil {
+			want.OpenAI = *update.OpenAI
+		}
+		if update.Gemini != nil {
+			want.Gemini = *update.Gemini
+		}
+		m.expired = true
+		must(t, e.PushKeysUpdate(ctx, update))
+		if m.lastKeys != update || m.boot.Keys != want {
+			t.Fatal("partial key update changed untouched providers")
+		}
+		src := e.KeySources()
+		if (src.Flow == "user") != (want.Flow != "") || (src.OpenAI == "user") != (want.OpenAI != "") || (src.Gemini == "user") != (want.Gemini != "") {
+			t.Fatal(src)
+		}
+	}
+	m.down = true
+	must(t, e.PushKeysUpdate(ctx, KeysUpdate{}))
+	if err := e.PushKeysUpdate(ctx, KeysUpdate{Flow: new(string)}); !errors.Is(err, offline) || e.KeySources().Flow != "user" {
+		t.Fatal("failed update changed key source")
 	}
 }

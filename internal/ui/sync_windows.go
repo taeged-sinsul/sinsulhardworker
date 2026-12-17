@@ -14,12 +14,13 @@ import (
 )
 
 func (a *app) initSync() {
-	if a.Engine == nil {
+	if a.Engine == nil || a.Isolated {
 		return
 	}
 	a.Engine.OnStatus = func(s domain.SyncStatus) {
 		a.post(func() { a.syncStatus = s; a.refreshSync() })
 	}
+	a.Engine.OnFlowUpdated = func() { a.post(a.flowUpdated) }
 	a.Engine.OnSignals = func() { a.post(a.reconcile) }
 	a.Engine.OnData = func() { a.post(func() { a.reloadSyncData(false) }) }
 	a.syncStatus = a.Engine.Status()
@@ -29,7 +30,42 @@ func (a *app) initSync() {
 	}
 }
 
+// flowRefreshGap coalesces bursts of Flow SSE updates into one reload.
+const flowRefreshGap = 2 * time.Second
+
+// flowUpdated runs on the UI thread for each Flow SSE update. Updates within
+// flowRefreshGap of the last reload collapse into one trailing reload, and a
+// reload that arrives while a Flow request is in flight is deferred by the
+// page's pending flag instead of starting another request.
+func (a *app) flowUpdated() {
+	if a.flowRefreshQueued {
+		return
+	}
+	if wait := flowRefreshGap - time.Since(a.flowRefreshAt); wait > 0 {
+		a.flowRefreshQueued = true
+		time.AfterFunc(wait, func() {
+			a.post(func() {
+				a.flowRefreshQueued = false
+				a.flowUpdated()
+			})
+		})
+		return
+	}
+	p := a.pages[flowTab]
+	if a.tab != flowTab || a.settings.FlowMode != domain.FlowPocketBase || p == nil || p.refresh == nil {
+		return
+	}
+	a.flowRefreshAt = time.Now()
+	p.refresh()
+}
+
 func (a *app) refreshSync() {
+	if p := a.pages[flowTab]; p != nil && a.settings.FlowMode == domain.FlowPocketBase && p.pbLoggedIn != a.syncStatus.LoggedIn {
+		a.discard(flowTab)
+		if a.tab == flowTab {
+			a.navigate(flowTab)
+		}
+	}
 	if p := a.pages[settingsTab]; p != nil && p.refresh != nil {
 		p.refresh()
 	}
@@ -96,8 +132,7 @@ func (a *app) reloadSyncData(rebuild bool) {
 	if rebuild {
 		a.discard(settingsTab)
 		if a.tab == settingsTab {
-			a.navigate(settingsTab)
-			a.pages[settingsTab].selectGroup(3)
+			a.navigateGroup(settingsTab, 4)
 		}
 	} else if p := a.pages[settingsTab]; p != nil && p.refreshSettings != nil {
 		p.refreshSettings()
@@ -106,7 +141,7 @@ func (a *app) reloadSyncData(rebuild bool) {
 	// editor on every background echo.
 	if rebuild {
 		for _, p := range a.pages[:settingsTab] {
-			if p != nil && p.refresh != nil {
+			if p != nil && p.refresh != nil && p != a.pages[flowTab] {
 				p.refresh()
 			}
 		}
@@ -114,9 +149,22 @@ func (a *app) reloadSyncData(rebuild bool) {
 	a.reconcile()
 }
 
+// settingsNotice updates the footer notice of the settings page, if one exists.
+func (a *app) settingsNotice(text string) {
+	if p := a.pages[settingsTab]; p != nil && p.notice != nil {
+		p.notice.set(text)
+	}
+}
+
 // All operations read controls before starting a worker. background posts the
 // completion to the window queue, including when the user has changed tabs.
 func (a *app) syncAction(progress, success string, reload bool, work func(context.Context) error) {
+	a.syncActionThen(progress, success, reload, work, nil)
+}
+
+// syncActionThen is syncAction with a hook that runs on the UI thread when
+// work fails.
+func (a *app) syncActionThen(progress, success string, reload bool, work func(context.Context) error, failed func(error)) {
 	if a.Engine == nil || a.syncBusy {
 		return
 	}
@@ -147,6 +195,9 @@ func (a *app) syncAction(progress, success string, reload bool, work func(contex
 			}
 			a.refreshSync()
 			if err != nil {
+				if failed != nil {
+					failed(err)
+				}
 				a.warn(err)
 				return
 			}
@@ -155,28 +206,33 @@ func (a *app) syncAction(progress, success string, reload bool, work func(contex
 	})
 }
 
-func (a *app) applySyncSettings(keys [2]*string) {
+func (a *app) applySyncSettings(keys syncengine.KeysUpdate) {
 	if a.Engine == nil || !a.syncStatus.LoggedIn {
 		return
 	}
 	auto := a.settings.SyncEnabled
-	keysChanged := keys[0] != nil || keys[1] != nil
+	keysChanged := keys != (syncengine.KeysUpdate{})
 	if auto {
 		a.Engine.Start(a.ctx)
 	}
 	if !keysChanged && auto {
 		return
 	}
-	a.syncAction("동기화 설정 적용 중…", "설정을 저장했습니다.", false, func(ctx context.Context) error {
+	a.syncActionThen("동기화 설정 적용 중…", settingsSaved, false, func(ctx context.Context) error {
 		if !auto {
 			a.Engine.Stop()
 		}
 		if !keysChanged {
 			return nil
 		}
-		return step("이 PC에 저장한 API 키를 서버에 반영하지 못했습니다.", a.Engine.PushKeys(ctx, keys[0], keys[1]))
+		return step("이 PC에 저장한 API 키를 서버에 반영하지 못했습니다.", a.Engine.PushKeysUpdate(ctx, keys))
+	}, func(error) {
+		// The settings are saved locally; do not leave the "saved" notice as is.
+		a.settingsNotice(keyPushFailed)
 	})
 }
+
+const keyPushFailed = "로컬에 저장되었으나 서버 키 동기화에 실패했습니다."
 
 func (p *page) syncPreferences(personal, company *control) (server, email, auto, bucket, archive *control) {
 	p.card(248, 116, 888, 254)

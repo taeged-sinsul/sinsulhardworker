@@ -79,14 +79,34 @@ func (e *Engine) hydrate(ctx context.Context, s *Session, summary *RestoreSummar
 		paths[kind] = dst
 		summary.Templates++
 	}
-	for name, key := range map[string]string{OpenAIKey: bootstrap.Keys.OpenAI, GeminiKey: bootstrap.Keys.Gemini} {
-		if key != "" {
-			if err = e.saveSecret(name, key); err != nil {
-				return err
-			}
-			summary.Keys++
+	keys := bootstrap.Keys
+	sources := KeySources{}
+	for _, provider := range []struct {
+		name, key, source string
+		dest              *string
+	}{
+		{OpenAIKey, keys.OpenAI, keys.OpenAISource, &sources.OpenAI},
+		{GeminiKey, keys.Gemini, keys.GeminiSource, &sources.Gemini},
+		{FlowKey, keys.Flow, keys.FlowSource, &sources.Flow},
+	} {
+		if provider.source == "env" {
+			*provider.dest = "env"
+		} else if provider.key != "" {
+			*provider.dest = "user"
 		}
+		// Older servers omit Flow. Never erase a local key or copy the
+		// server's shared Flow credential into the user's vault.
+		if provider.key == "" || (provider.name == FlowKey && provider.source == "env") {
+			continue
+		}
+		if err = e.saveSecret(provider.name, provider.key); err != nil {
+			return err
+		}
+		summary.Keys++
 	}
+	e.mu.Lock()
+	e.keySources = sources
+	e.mu.Unlock()
 	if len(paths) == 0 {
 		return nil
 	}
@@ -117,13 +137,33 @@ func publishFile(path string, data []byte) error {
 }
 
 func (e *Engine) PushKeys(ctx context.Context, openAIKey, geminiKey *string) error {
-	if openAIKey == nil && geminiKey == nil {
+	return e.PushKeysUpdate(ctx, KeysUpdate{OpenAI: openAIKey, Gemini: geminiKey})
+}
+
+func (e *Engine) PushKeysUpdate(ctx context.Context, update KeysUpdate) error {
+	if update == (KeysUpdate{}) {
 		return nil
 	}
 	return e.run(ctx, false, false, func(s *Session) error {
-		return e.send(ctx, s, func(ctx context.Context, s Session) error {
-			return e.remote.SaveKeys(ctx, s, KeysUpdate{openAIKey, geminiKey})
-		})
+		if err := e.send(ctx, s, func(ctx context.Context, s Session) error {
+			return e.remote.SaveKeys(ctx, s, update)
+		}); err != nil {
+			return err
+		}
+		record := func(source *string, key *string) {
+			if key != nil {
+				*source = "" // An environment fallback is unknown until the next bootstrap.
+				if *key != "" {
+					*source = "user"
+				}
+			}
+		}
+		e.mu.Lock()
+		record(&e.keySources.OpenAI, update.OpenAI)
+		record(&e.keySources.Gemini, update.Gemini)
+		record(&e.keySources.Flow, update.Flow)
+		e.mu.Unlock()
+		return nil
 	})
 }
 

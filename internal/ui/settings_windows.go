@@ -16,8 +16,11 @@ import (
 	"sinsulhardworker/internal/domain"
 	platform "sinsulhardworker/internal/platform/windows"
 	"sinsulhardworker/internal/report/xlsx"
+	syncengine "sinsulhardworker/internal/sync"
 	"sinsulhardworker/internal/updater"
 )
+
+const settingsSaved = "● 설정이 저장되었습니다."
 
 type aiProvider struct {
 	id, name, modelName, key, level string
@@ -50,8 +53,8 @@ func (p *page) preferences() {
 	}
 	p.selectGroup = selectTab
 	tabs = p.tabBar(248, 64, 888, []string{"일반", "템플릿", "AI", "동기화", "연동", "업데이트"}, []int{64, 80, 56, 80, 64, 92}, selectTab)
-	tabs[0].selected = true
-	p.active = 1
+	p.active = max(1, p.active)
+	tabs[p.active-1].selected = true
 	field := func(y int, title, value string, extra ...co.ES) *control {
 		p.label(labelX, y, fieldX-labelX-8, title)
 		return p.edit(fieldX, y, contentR-20-fieldX, fieldH, value, extra...)
@@ -220,21 +223,11 @@ func (p *page) preferences() {
 	}
 	p.card(248, 280, 888, 226)
 	p.title(268, 294, 400, "API 키 (DPAPI 암호화)")
-	var keys, remove []*control
+	var keys []*secretField
 	for i, option := range aiProviders {
 		y := 326 + i*46
 		p.label(labelX, y, 124, option.name+" API 키")
-		hint := "등록되지 않음 · 키를 입력하세요"
-		if b, err := (platform.Credentials{Store: p.store}).Load(option.key); err == nil {
-			if len(b) > 0 {
-				hint = "등록됨 · 변경할 때만 입력하세요"
-			}
-			clear(b)
-		}
-		keys = append(keys, p.edit(fieldX, y, 600, fieldH, "", co.ES_PASSWORD).cue(hint))
-		p.right(func() {
-			remove = append(remove, p.check(1020, y+3, 96, "키 삭제", false))
-		})
+		keys = append(keys, p.secretField(y, option.key))
 	}
 	p.caption(fieldX, 422, 716, 20, "키는 이 PC에 암호화해 저장하며, 로그인 중 변경하면 서버에도 저장합니다. 빈칸은 기존 키를 유지합니다.")
 	p.caption(fieldX, 444, 716, 20, "키가 있으면 일지 작성 시 개인 메모와 이전 일지를 선택한 공급사로 보냅니다.")
@@ -251,19 +244,34 @@ func (p *page) preferences() {
 	project := field(220, "기본 프로젝트", s.FlowDefaultProject).cue("게시 대상 프로젝트 · 항목별로 변경할 수 있습니다")
 	p.caption(fieldX, 270, 716, 22, "서버 방식은 로그인한 계정의 연동 설정을 사용합니다.")
 	p.card(248, 334, 888, 222)
-	p.title(268, 350, 450, "PC 직접 호출")
+	p.title(268, 350, 450, "Flow API 설정")
 	flowURL := field(390, "Flow 기본 URL", s.FlowBaseURL).cue("보안 연결 주소")
 	p.label(labelX, 438, 124, "Flow API 키")
-	hint := "키를 입력하세요"
-	if key, err := (platform.Credentials{Store: p.store}).Load(platform.FlowToken); err == nil {
-		clear(key)
-		hint = "등록됨 · 변경할 때만 입력하세요"
+	keys = append(keys, p.secretField(438, platform.FlowToken))
+	p.caption(fieldX, 488, 716, 22, "개인 키는 이 PC에 암호화해 저장하며, PocketBase에 로그인하면 서버와 동기화합니다.")
+	p.caption(fieldX, 514, 716, 22, "기본 주소는 PC 직접 호출 방식에서 사용합니다. 빈칸은 기존 키를 유지합니다.")
+	refresh := p.refresh
+	p.refresh = func() {
+		refresh()
+		if p.Engine == nil {
+			return
+		}
+		sources := p.Engine.KeySources()
+		for i, source := range []string{sources.OpenAI, sources.Gemini, sources.Flow} {
+			linked := p.syncStatus.LoggedIn && source != ""
+			if keys[i].linked != linked {
+				keys[i].linked = linked
+				keys[i].render()
+			}
+		}
 	}
-	flowKey := p.edit(fieldX, 438, 600, fieldH, "", co.ES_PASSWORD).cue(hint)
-	var deleteFlow *control
-	p.right(func() { deleteFlow = p.check(1020, 441, 96, "키 삭제", false) })
-	p.caption(fieldX, 488, 716, 22, "키는 이 PC에만 암호화해 저장합니다. 빈칸은 기존 키를 유지합니다.")
-	p.caption(fieldX, 514, 716, 22, "기본 주소 뒤에 조회 시 /items, 게시 시 /publish 경로를 붙입니다.")
+	prior := p.refreshSettings
+	p.refreshSettings = func() {
+		prior()
+		for _, k := range keys {
+			k.reload(platform.Credentials{Store: p.store})
+		}
+	}
 	// 업데이트
 	p.group = 6
 	notes := 0
@@ -294,8 +302,9 @@ func (p *page) preferences() {
 
 	// Footer actions.
 	p.group = 0
-	reset := func() { p.discard(settingsTab); p.navigate(settingsTab) }
+	reset := func() { p.discard(settingsTab); p.navigateGroup(settingsTab, p.active) }
 	p.right(func() {
+		p.notice = p.statusText(552, 612, 380) // wide enough for the key sync failure notice
 		p.button(942, 612, 92, "저장", true, func() {
 			if p.syncBusy {
 				p.message("동기화 작업이 끝난 뒤 저장해 주세요.")
@@ -351,35 +360,14 @@ func (p *page) preferences() {
 			creds := platform.Credentials{Store: p.store}
 			// Stored credentials may include environment fallbacks. Only send
 			// a provider when the user explicitly entered or cleared its key.
-			var keyErr error
-			if deleteFlow.checked() {
-				keyErr = creds.Delete(platform.FlowToken)
-			} else if value := flowKey.value(); value != "" {
-				b := []byte(value)
-				keyErr = creds.Save(platform.FlowToken, b)
-				clear(b)
-			}
-			if keyErr != nil {
-				p.warn(step("연동 키를 저장하지 못했습니다.", keyErr))
-				return
-			}
-			var updates [2]*string
-			for i, k := range keys {
-				var err error
-				value := k.value()
-				if remove[i].checked() {
-					updates[i] = new(string)
-					err = creds.Delete(aiProviders[i].key)
-				} else if value != "" {
-					updates[i] = &value
-					b := []byte(value)
-					err = creds.Save(aiProviders[i].key, b)
-					clear(b)
-				}
+			var updates syncengine.KeysUpdate
+			for i, target := range []**string{&updates.OpenAI, &updates.Gemini, &updates.Flow} {
+				value, err := keys[i].save(creds)
 				if err != nil {
-					p.warn(step(aiProviders[i].name+" API 키를 저장하지 못했습니다.", err))
+					p.warn(step("API 키를 저장하지 못했습니다.", err))
 					return
 				}
+				*target = value
 			}
 			next.StartHiddenInTray = hidden.checked()
 			if !p.Isolated && (startup.checked() != next.StartWithWindows || startup.checked() && next.StartHiddenInTray != p.settings.StartHiddenInTray) {
@@ -406,11 +394,16 @@ func (p *page) preferences() {
 				p.warn(step("설정을 저장하지 못했습니다.", err))
 				return
 			}
+			if next.FlowMode != p.settings.FlowMode || next.FlowBaseURL != p.settings.FlowBaseURL || updates.Flow != nil {
+				p.discard(flowTab)
+			}
 			p.settings = next
 			p.triggerSync()
 			p.applySyncSettings(updates)
-			p.message("설정을 저장했습니다.")
 			reset()
+			// reset can leave no settings page when its flush fails.
+			p.settingsNotice(settingsSaved)
+			p.message(settingsSaved)
 		})
 		p.button(1044, 612, 92, "취소", false, reset)
 	})

@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"fmt"
 	"runtime"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/rodrigocfd/windigo/co"
@@ -98,6 +100,7 @@ type control struct {
 	empty         string // list placeholder
 	imageList     uintptr
 	imageDpi      int
+	secret        *secretField
 }
 
 type page struct {
@@ -108,9 +111,13 @@ type page struct {
 	active          int
 	refresh         func()
 	linkBusy        bool
+	finished        func()
+	pbLoggedIn      bool
+	notice          *control
 	refreshSettings func()
 	selectGroup     func(int)
 	cols            []span
+	groupStretch    map[int]int
 	yb              int    // stretch line
 	anchor          anchor // override for items created next
 	box             span   // override for items created next
@@ -206,6 +213,9 @@ func (p *page) locate(it item) rect {
 		r.x, r.w = x0, max(x1-x0, 0)
 	}
 	yb := p.yb
+	if line := p.groupStretch[it.group]; line > 0 {
+		yb = line
+	}
 	if yb == 0 {
 		yb = 600
 	}
@@ -334,7 +344,10 @@ func (p *page) fill(fn func())  { p.with(anchorFill, p.box, fn) }
 // Controls.
 func (p *page) child(cls, text string, style co.WS, ex co.WS_EX, it item, kind ctlKind) *control {
 	p.nextID++
-	w, err := win.CreateWindowEx(ex, win.ClassNameStr(cls), text, co.WS_CHILD|co.WS_TABSTOP|style, win.POINT{}, win.SIZE{Cx: 1, Cy: 1}, p.main, win.HMENU(p.nextID), p.instance, 0)
+	if kind != ctlStatic {
+		style |= co.WS_TABSTOP
+	}
+	w, err := win.CreateWindowEx(ex, win.ClassNameStr(cls), text, co.WS_CHILD|style, win.POINT{}, win.SIZE{Cx: 1, Cy: 1}, p.main, win.HMENU(p.nextID), p.instance, 0)
 	p.fail(err)
 	c := &control{HWND: w, item: it, kind: kind}
 	p.controls = append(p.controls, c)
@@ -513,7 +526,10 @@ func (c *control) selectRow(index int) {
 func (c *control) rows(rows [][]string, selection int) {
 	fn := c.change
 	c.change = nil
-	send(c.HWND, co.WM_SETREDRAW, 0, 0)
+	visible := c.IsWindowVisible()
+	if visible {
+		send(c.HWND, co.WM_SETREDRAW, 0, 0)
+	}
 	send(c.HWND, co.LVM_DELETEALLITEMS, 0, 0)
 	for i, row := range rows {
 		for j, s := range row {
@@ -532,7 +548,9 @@ func (c *control) rows(rows [][]string, selection int) {
 		c.selectRow(selection)
 	}
 	c.fitColumns()
-	send(c.HWND, co.WM_SETREDRAW, 1, 0)
+	if visible {
+		send(c.HWND, co.WM_SETREDRAW, 1, 0)
+	}
 	c.InvalidateRect(nil, true)
 	c.change = fn
 }
@@ -609,6 +627,18 @@ func (c *control) syncScroll(lineH int32) {
 	}
 	showScrollBar.Call(uintptr(c.HWND), 1, show) // SB_VERT
 	c.formatRect(c.GetDpiForWindow())
+}
+
+// atBottom reports whether a multi-line edit shows its last line.
+func (c *control) atBottom(lineH int32) bool {
+	if lineH <= 0 {
+		return true
+	}
+	var r win.RECT
+	send(c.HWND, co.EM_GETRECT, 0, uintptr(unsafe.Pointer(&r)))
+	first := int32(send(c.HWND, co.EM_GETFIRSTVISIBLELINE, 0, 0))
+	lines := int32(send(c.HWND, co.EM_GETLINECOUNT, 0, 0))
+	return first+max((r.Bottom-r.Top)/lineH, 1) >= lines
 }
 
 // NMLVEMPTYMARKUP for LVN_GETEMPTYMARKUP.
@@ -800,3 +830,113 @@ func (a *app) drawCombo(d *win.DRAWITEMSTRUCT) {
 	r.Right -= cv.px(4)
 	cv.textPx(r, fontBody, fg, windows.UTF16ToString(buf), 0)
 }
+
+// A stored credential never enters the edit buffer, even as placeholder text.
+type secretField struct {
+	input, status    *control
+	key              string
+	length           int
+	clearing, linked bool
+}
+
+func (p *page) statusText(x, y, w int) *control {
+	return p.child("STATIC", "", co.WS(co.SS_CENTERIMAGE|co.SS_NOPREFIX), 0, p.newItem(rect{x, y, w, fieldH}, true, false), ctlStatic)
+}
+
+func (p *page) secretField(y int, key string) *secretField {
+	f := &secretField{key: key, input: p.edit(fieldX, y, 398, fieldH, "", co.ES_PASSWORD)}
+	f.input.secret = f
+	send(f.input.HWND, co.EM_SETPASSWORDCHAR, '●', 0)
+	p.fail(f.input.SetWindowSubclass(secretProc, 1, nil))
+	p.right(func() {
+		f.status = p.statusText(812, y, 220)
+		p.button(1040, y, 76, "지우기", false, func() {
+			f.input.set("")
+			f.clearing = true
+			f.render()
+		})
+	})
+	f.input.change = func() {
+		if send(f.input.HWND, co.WM_GETTEXTLENGTH, 0, 0) > 0 {
+			f.clearing = false
+		}
+		f.render()
+	}
+	f.reload(platform.Credentials{Store: p.store})
+	return f
+}
+
+func (f *secretField) reload(creds platform.Credentials) {
+	b, _ := creds.Load(f.key)
+	f.length = utf8.RuneCount(b)
+	clear(b)
+	f.render()
+}
+
+func (f *secretField) render() {
+	text := "○ 미등록"
+	switch {
+	case f.clearing:
+		text = "● 삭제 예정"
+	case send(f.input.HWND, co.WM_GETTEXTLENGTH, 0, 0) > 0:
+		text = "● 변경 예정"
+	case f.length > 0:
+		suffix := ""
+		if f.linked {
+			suffix = " · 서버 연동"
+		}
+		text = fmt.Sprintf("● 저장됨 (%d자%s)", f.length, suffix)
+	}
+	f.status.set(text)
+	f.input.InvalidateRect(nil, true)
+}
+
+func (f *secretField) save(creds platform.Credentials) (*string, error) {
+	if f.clearing {
+		return new(string), creds.Delete(f.key)
+	}
+	value := f.input.value()
+	if value == "" {
+		return nil, nil
+	}
+	b := []byte(value)
+	defer clear(b)
+	return &value, creds.Save(f.key, b)
+}
+
+var secretProc = syscall.NewCallback(func(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM, id, ref uintptr) uintptr {
+	result := w.DefSubclassProc(msg, wp, lp)
+	switch msg {
+	case co.WM_SETFOCUS, co.WM_KILLFOCUS:
+		w.InvalidateRect(nil, true)
+	case co.WM_PAINT:
+		a := hoverApp
+		if a == nil || a.byHandle[w] == nil || win.GetFocus() == w {
+			return result
+		}
+		f := a.byHandle[w].secret
+		if f == nil || f.clearing || f.length == 0 || send(w, co.WM_GETTEXTLENGTH, 0, 0) != 0 {
+			return result
+		}
+		dc, err := w.GetDC()
+		if err != nil {
+			return result
+		}
+		defer w.ReleaseDC(dc)
+		old, err := dc.SelectObjectFont(a.font)
+		if err != nil {
+			return result
+		}
+		defer dc.SelectObjectFont(old)
+		size, _ := dc.GetTextExtentPoint32("●")
+		r, _ := w.GetClientRect()
+		r.Left = a.px(8)
+		r.Right -= r.Left
+		if size.Cx > 0 && r.Right > r.Left {
+			n := min(f.length, int((r.Right-r.Left)/size.Cx))
+			cv := canvas{dc: dc, dpi: w.GetDpiForWindow(), app: a}
+			cv.textPx(r, fontBody, ink, strings.Repeat("●", n), 0)
+		}
+	}
+	return result
+})

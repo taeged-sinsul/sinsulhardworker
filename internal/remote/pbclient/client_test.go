@@ -243,7 +243,7 @@ func TestHealthBootstrapKeys(t *testing.T) {
 			writeJSON(w, 200, map[string]any{
 				"apiVersion": 1, "userId": testUserID, "email": "me@example.invalid", "cursor": 42,
 				"serverTime": "2026-12-16T00:00:00.000Z",
-				"keys":       map[string]any{"openai": "sk-test-openai", "gemini": "", "openaiSource": "user"},
+				"keys":       map[string]any{"openai": "sk-test-openai", "gemini": "", "openaiSource": "user", "flow": "flow-test-key", "flowSource": "user"},
 				"templates": []map[string]any{{
 					"id": "tpl1", "collection": "shw_templates", "kind": "company_xlsx", "name": "Weekly",
 					"sha256": strings.Repeat("a", 64), "file": "weekly_x1.xlsx", "updatedAt": "2026-12-15T09:00:00.000Z",
@@ -259,10 +259,18 @@ func TestHealthBootstrapKeys(t *testing.T) {
 			if _, ok := body["gemini"]; ok {
 				t.Errorf("nil gemini must be omitted, body=%v", body)
 			}
+			if flow, ok := body["flow"]; ok {
+				// explicit "" clears the saved Flow key
+				if flow != "" || body["openai"] != nil {
+					t.Errorf("unexpected flow update body=%v", body)
+				}
+				writeJSON(w, 200, map[string]any{"ok": true, "hasOpenAI": true, "hasGemini": false, "hasFlow": true, "openaiSource": "user", "flowSource": "env"})
+				return
+			}
 			if body["openai"] != "sk-new" {
 				t.Errorf("openai = %v", body["openai"])
 			}
-			writeJSON(w, 200, map[string]any{"ok": true, "hasOpenAI": true, "hasGemini": false, "openaiSource": "user"})
+			writeJSON(w, 200, map[string]any{"ok": true, "hasOpenAI": true, "hasGemini": false, "hasFlow": true, "openaiSource": "user", "flowSource": "user"})
 		default:
 			http.NotFound(w, r)
 		}
@@ -282,9 +290,14 @@ func TestHealthBootstrapKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	if b.UserID != testUserID || b.Cursor != 42 || b.Keys.OpenAI != "sk-test-openai" || b.Keys.OpenAISource != "user" ||
+		b.Keys.Flow != "flow-test-key" || b.Keys.FlowSource != "user" ||
 		len(b.Templates) != 1 || b.Templates[0].Kind != TemplateKindCompanyXLSX ||
 		b.LatestSnapshot == nil || b.LatestSnapshot.SizeBytes != 4096 {
 		t.Fatalf("bootstrap = %+v", b)
+	}
+	var keys BootstrapKeys = b.Keys
+	if keys.GeminiSource != "" || keys.Gemini != "" {
+		t.Fatalf("keys = %+v", keys)
 	}
 
 	if _, err := c.BootstrapDevice(ctx, BootstrapOptions{DeviceID: "dev-1", DeviceName: "Office PC", AppVersion: "2.0.0"}); err != nil {
@@ -293,8 +306,18 @@ func TestHealthBootstrapKeys(t *testing.T) {
 
 	key := "sk-new"
 	ks, err := c.SaveKeys(ctx, KeysUpdate{OpenAI: &key})
-	if err != nil || !ks.OK || !ks.HasOpenAI || ks.HasGemini {
+	if err != nil || !ks.OK || !ks.HasOpenAI || ks.HasGemini || !ks.HasFlow || ks.FlowSource != "user" {
 		t.Fatalf("SaveKeys = %+v, %v", ks, err)
+	}
+
+	empty := ""
+	ks, err = c.SaveKeys(ctx, KeysUpdate{Flow: &empty})
+	if err != nil || !ks.OK || !ks.HasFlow || ks.FlowSource != "env" {
+		t.Fatalf("SaveKeys(flow clear) = %+v, %v", ks, err)
+	}
+	raw, err := json.Marshal(KeysUpdate{Gemini: &key})
+	if err != nil || string(raw) != `{"gemini":"sk-new"}` {
+		t.Fatalf("nil Flow must be omitted: %s %v", raw, err)
 	}
 
 	unauth := newTestClient(t, srv)

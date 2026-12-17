@@ -13,10 +13,76 @@ import (
 )
 
 const (
-	Task     = "task"
-	Calendar = "calendar"
-	Post     = "post"
+	Task           = "task"
+	Calendar       = "calendar"
+	Post           = "post"
+	ProjectKind    = "project"
+	DefaultBaseURL = domain.DefaultFlowBaseURL
+	flowTimeLayout = "20060102150405"
 )
+
+var kst = time.FixedZone("KST", 9*60*60)
+
+type Project struct {
+	ProjectID, Title, ProjectURL string
+}
+
+type CalendarMeta struct {
+	CalendarSrno, CalendarName, CalendarType, CalendarRole string
+	Group, Color, ColaboSrno                               string
+}
+
+type CalendarEvent struct {
+	EventKey, EventSrno, CalendarSrno, RepeatSrno, RepeatInstanceID string
+	Title, Body                                                     string
+	StartAt, EndAt                                                  time.Time
+	StartRaw, EndRaw                                                string
+	AllDay                                                          bool
+	Timezone, Location                                              string
+	Attendees                                                       []string
+	ColaboSrno, Color, CalendarName                                 string
+}
+
+// CreateEventRequest uses absolute times. Flow receives wall times in KST.
+type CreateEventRequest struct {
+	CalendarSrno, Title, Body, Location string
+	StartAt, EndAt                      time.Time
+	AllDay, Public, PublicName          bool
+	RepeatEvents                        []RepeatEvent
+	// IdempotencyKey makes a retried create return the first event instead
+	// of a duplicate. Only the PocketBase transport forwards it.
+	IdempotencyKey string
+}
+
+type RepeatEvent struct {
+	RepeatType   string `json:"repeatType"`
+	RepeatPeriod string `json:"repeatPeriod"`
+	RepeatCount  string `json:"repeatCount,omitempty"`
+	RepeatDays   string `json:"repeatDays,omitempty"`
+	EndDateTime  string `json:"endDateTime,omitempty"`
+}
+
+type CreateEventResult struct{ EventSrno, RepeatSrno string }
+
+type ChatRoom struct {
+	RoomID, Title, Type, ProjectID string
+	ParticipantCount, UnreadCount  int
+	LastMessage                    string
+	LastMessageAt                  time.Time
+}
+
+type ChatAttachment struct {
+	AttachID, FileName string
+	FileSize           int64
+}
+
+type ChatMessage struct {
+	MessageID, RoomID, RegisterID, RegisterName, Contents string
+	RegisteredAt                                          time.Time
+	Attachments                                           []ChatAttachment
+}
+
+type SendMessageResult struct{ MessageID string }
 
 type Item struct {
 	ID      string    `json:"id"`
@@ -33,6 +99,8 @@ func NormalizeKind(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case Task:
 		return Task
+	case ProjectKind:
+		return ProjectKind
 	case Calendar, "event", "schedule":
 		return Calendar
 	default:
@@ -44,6 +112,11 @@ func NormalizeKind(kind string) string {
 // unrecognized optional date leaves the item usable without a deadline.
 func ParseTime(value string) time.Time {
 	value = strings.TrimSpace(value)
+	if len(value) == len(flowTimeLayout) {
+		// Compact Flow dates must be checked before Unix milliseconds.
+		t, _ := time.ParseInLocation(flowTimeLayout, value, kst)
+		return t
+	}
 	if n, err := strconv.ParseInt(value, 10, 64); err == nil {
 		if n >= 1e12 {
 			return time.UnixMilli(n).UTC()
@@ -95,11 +168,17 @@ func (i *Item) UnmarshalJSON(data []byte) error {
 }
 
 type PublishRequest struct {
-	ProjectRef      string   `json:"projectRef"`
-	Title           string   `json:"title"`
-	Body            string   `json:"body"`
-	AttachmentNames []string `json:"attachments"`
-	IdempotencyKey  string   `json:"idempotencyKey"`
+	ProjectRef      string     `json:"projectRef"`
+	Title           string     `json:"title"`
+	Body            string     `json:"body"`
+	AttachmentNames []string   `json:"attachments"`
+	IdempotencyKey  string     `json:"idempotencyKey"`
+	Files           []PostFile `json:"files,omitempty"`
+}
+
+type PostFile struct {
+	FileName     string `json:"fileName"`
+	FileContents []byte `json:"fileContents"`
 }
 
 type PublishReceipt struct {

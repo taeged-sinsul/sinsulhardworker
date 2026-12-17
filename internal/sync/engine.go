@@ -27,17 +27,26 @@ type Engine struct {
 	cancel        context.CancelFunc
 	done          chan struct{}
 	status        domain.SyncStatus
+	keySources    KeySources
 	notifications []domain.SyncStatus
 	notifying     bool
 
 	// Set before starting the engine. Invoked serially off the UI thread.
-	OnStatus  func(domain.SyncStatus)
-	OnData    func() // post a UI refresh after receiving remote records
-	OnSignals func() // reconcile alarms after a batch creates signal work
+	OnStatus      func(domain.SyncStatus)
+	OnFlowUpdated func() // post a UI refresh after a Flow cache change
+	OnData        func() // post a UI refresh after receiving remote records
+	OnSignals     func() // reconcile alarms after a batch creates signal work
 }
 
 func NewEngine(store *sqlite.Store, remote Remote, secrets SecretStore, dataDir string) *Engine {
 	return &Engine{store: store, remote: remote, secrets: secrets, dataDir: dataDir, gate: make(chan struct{}, 1), trigger: make(chan struct{}, 1), signalTrigger: make(chan struct{}, 1)}
+}
+
+// KeySources returns the last known server sources for the current session.
+func (e *Engine) KeySources() KeySources {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.keySources
 }
 
 func (e *Engine) session() (Session, error) {
@@ -68,6 +77,7 @@ func (e *Engine) session() (Session, error) {
 
 func (e *Engine) expire() error {
 	e.mu.Lock()
+	e.keySources = KeySources{}
 	if e.cancel != nil {
 		e.cancel()
 	}
@@ -83,6 +93,9 @@ func (e *Engine) Logout() error {
 	if err := e.secrets.Delete(TokenSecretKey); err != nil {
 		return err
 	}
+	e.mu.Lock()
+	e.keySources = KeySources{}
+	e.mu.Unlock()
 	e.publish(false, false, false, "")
 	return nil
 }
@@ -208,6 +221,9 @@ func (e *Engine) LoginAndSync(ctx context.Context, serverURL, email, password st
 			return err
 		}
 		*s = Session{serverURL, auth.UserID, device, auth.Token}
+		e.mu.Lock()
+		e.keySources = KeySources{}
+		e.mu.Unlock()
 		e.refreshAfter = time.Time{}
 		if err = e.hydrate(ctx, s, &result.Restore, false); err != nil {
 			return err

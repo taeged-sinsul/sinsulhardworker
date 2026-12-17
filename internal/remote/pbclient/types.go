@@ -62,14 +62,23 @@ type HealthResponse struct {
 	ServerTime string `json:"serverTime"`
 }
 
-// AIKeys holds the resolved AI provider keys. Source is "user" (saved from
-// the app), "env" (server environment fallback) or "" (not configured).
+// AIKeys holds the resolved provider keys returned by bootstrap. Source is
+// "user" (saved from the app), "env" (server environment fallback) or ""
+// (not configured).
+//
+// Flow is ONLY the user's own saved Flow API key (FlowSource "user" or ""):
+// the server never exports its SHW_FLOW_API_KEY fallback.
 type AIKeys struct {
 	OpenAI       string `json:"openai"`
 	Gemini       string `json:"gemini"`
+	Flow         string `json:"flow,omitempty"`
 	OpenAISource string `json:"openaiSource,omitempty"`
 	GeminiSource string `json:"geminiSource,omitempty"`
+	FlowSource   string `json:"flowSource,omitempty"`
 }
+
+// BootstrapKeys is the "keys" object of GET /api/shw/bootstrap.
+type BootstrapKeys = AIKeys
 
 // TemplateMeta describes a shw_templates record (file is a protected file name).
 type TemplateMeta struct {
@@ -100,7 +109,7 @@ type BootstrapResponse struct {
 	Email          string         `json:"email"`
 	Cursor         int64          `json:"cursor"`
 	ServerTime     string         `json:"serverTime"`
-	Keys           AIKeys         `json:"keys"`
+	Keys           BootstrapKeys  `json:"keys"`
 	Templates      []TemplateMeta `json:"templates"`
 	LatestSnapshot *SnapshotMeta  `json:"latestSnapshot"`
 }
@@ -112,11 +121,12 @@ type BootstrapOptions struct {
 	AppVersion string
 }
 
-// KeysUpdate updates the user's saved AI keys. A nil field is left untouched;
-// a pointer to "" clears the saved key (env fallback then applies).
+// KeysUpdate updates the user's saved AI/Flow keys. A nil field is left
+// untouched; a pointer to "" clears the saved key (env fallback then applies).
 type KeysUpdate struct {
 	OpenAI *string `json:"openai,omitempty"`
 	Gemini *string `json:"gemini,omitempty"`
+	Flow   *string `json:"flow,omitempty"`
 }
 
 // KeysStatus is returned by PUT /api/shw/keys (effective availability, no secrets).
@@ -124,8 +134,10 @@ type KeysStatus struct {
 	OK           bool   `json:"ok"`
 	HasOpenAI    bool   `json:"hasOpenAI"`
 	HasGemini    bool   `json:"hasGemini"`
+	HasFlow      bool   `json:"hasFlow"`
 	OpenAISource string `json:"openaiSource,omitempty"`
 	GeminiSource string `json:"geminiSource,omitempty"`
+	FlowSource   string `json:"flowSource,omitempty"`
 }
 
 // Change is a single local mutation pushed to the server.

@@ -98,6 +98,12 @@ func (e *Engine) subscribe(ctx context.Context, remote realtimeRemote, s Session
 		defer close(done)
 		defer cancel()
 		_ = remote.SubscribeRealtime(live, s, func(topic string) {
+			if topic == flowCalendarTopic || topic == flowChatsTopic {
+				if e.OnFlowUpdated != nil {
+					e.OnFlowUpdated()
+				}
+				return
+			}
 			if topic == "PB_CONNECT" || topic == "shw_signals/*" {
 				select {
 				case e.signalTrigger <- struct{}{}:

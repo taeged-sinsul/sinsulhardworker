@@ -3,6 +3,7 @@ package flow
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -24,7 +25,7 @@ func TestDirectClient(t *testing.T) {
 	key := rand.Text()
 	posts := map[string]string{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+key {
+		if r.Header.Get("x-flow-api-key") != key || r.Header.Get("Authorization") != "" {
 			t.Error("wrong credential")
 		}
 		switch r.Method + " " + r.URL.Path {
@@ -138,5 +139,250 @@ func TestFlowErrors(t *testing.T) {
 	}
 	if _, err := c.Publish(t.Context(), PublishRequest{}); err == nil {
 		t.Fatal("empty publish")
+	}
+}
+
+func testFlowClient(t *testing.T, handler http.HandlerFunc) *DirectClient {
+	t.Helper()
+	key := rand.Text()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-flow-api-key") != key || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected Flow headers")
+		}
+		handler(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return &DirectClient{BaseURL: srv.URL, Credentials: credential(key)}
+}
+
+func success(w http.ResponseWriter, data string) {
+	fmt.Fprintf(w, `{"response":{"success":true,"code":200,"message":"ok","data":%s,"error":null}}`, data)
+}
+
+func TestFlowEnvelopeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   error
+	}{
+		{401, "private response", ErrUnauthorized},
+		{403, "", ErrForbidden},
+		{429, "", ErrRateLimited},
+		{200, `{"response":{"success":false,"error":{"code":"UNAUTHENTICATED"}}}`, ErrUnauthorized},
+		{200, `{"response":{"success":false,"error":{"code":"UNAUTHORIZED_ERROR"}}}`, ErrUnauthorized},
+		{200, `{"response":{"success":false,"error":{"code":"FORBIDDEN_ERROR"}}}`, ErrForbidden},
+		{200, `{"response":{"success":false,"error":{"code":"PERMISSION_DENIED"}}}`, ErrForbidden},
+		{200, `{"response":{"success":false,"error":{"code":"RATE_LIMITED"}}}`, ErrRateLimited},
+		{200, `{"response":{"success":false,"code":401,"message":"private","error":{"code":"BAD_KEY","message":"private"}}}`, ErrUnauthorized},
+		{200, `{"response":{"success":false,"code":"403","error":{"message":"private"}}}`, ErrForbidden},
+		{200, `{"response":{"success":false,"code":200,"error":{"code":"RATE_LIMIT_EXCEEDED","message":"private"}}}`, ErrRateLimited},
+		{400, `{"response":{"success":false,"code":400,"error":{"code":"INVALID_API_KEY"}}}`, ErrUnauthorized},
+		{200, `{"response":{"success":false,"data":{"projects":[]},"error":{"code":"OTHER","message":"private"}}}`, nil},
+		{200, `{"response":{"success":true,"data":null}}`, errInvalidResponse},
+	} {
+		c := testFlowClient(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.status); fmt.Fprint(w, tc.body) })
+		if _, err := c.FetchProjects(t.Context()); err == nil || strings.Contains(err.Error(), "private") || tc.want != nil && !errors.Is(err, tc.want) {
+			t.Errorf("HTTP %d got %v, want %v", tc.status, err, tc.want)
+		}
+	}
+}
+
+func TestFlowProjectsAndItems(t *testing.T) {
+	base := DirectClient{ItemsPath: "/items", PublishPath: "/publish"}
+	if u, err := base.endpoint("/user/projects"); err != nil || u != "https://api.flow.team/user/projects" || base.customPath(base.ItemsPath) || base.customPath(base.PublishPath) {
+		t.Fatal(u, err)
+	}
+	c := testFlowClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user/projects":
+			switch r.URL.Query().Get("cursor") {
+			case "0":
+				success(w, `{"projects":[{"projectId":9007199254740993,"title":"First","projectUrl":"https://example.test/a"}],"hasNext":true,"lastCursor":8}`)
+			case "8":
+				success(w, `{"projects":[{"projectId":"002","title":"Second"}],"hasNext":true,"lastCursor":-1}`)
+			default:
+				t.Error("unexpected cursor")
+				http.NotFound(w, r)
+			}
+		case "/user/calendars/events":
+			success(w, `{"events":[{"eventSrno":"event","eventName":"Review","eventBody":"Notes","colaboSrno":"002","eventStartDateTime":"20260601090000","eventFinishDateTime":"20260601100000"}]}`)
+		default:
+			t.Error("unexpected path")
+			http.NotFound(w, r)
+		}
+	})
+	items, err := c.FetchItems(t.Context())
+	if err != nil || len(items) != 3 || items[0].Kind != Calendar || items[0].ID != "event" ||
+		items[0].Summary != "Notes" || items[0].Project != "002" || items[0].DueAt.UTC().Hour() != 0 || items[0].EndsAt.UTC().Hour() != 1 ||
+		items[1].Kind != ProjectKind || items[1].Project != "9007199254740993" || items[1].URL != "https://example.test/a" || items[2].Title != "Second" {
+		t.Fatal(items, err)
+	}
+}
+
+func TestFlowCalendar(t *testing.T) {
+	start := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	if !ParseTime("20260601090000").Equal(start) || !ParseTime("20260231090000").IsZero() {
+		t.Fatal("bad compact timestamp")
+	}
+	const event = `{"eventSrno":"101","calendarSrno":7,"repeatSrno":"5","repeatInstanceId":"A","eventName":"Review","eventBody":"Notes","eventStartDateTime":"20260601090000","eventFinishDateTime":"20260601100000","allDayYn":"Y","gmtTime":"GMT+09:00","timezone":"Asia/Seoul","calendarName":"Work","calendarColor":"00AA00","colaboSrno":12}`
+	c := testFlowClient(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /user/calendars":
+			success(w, `{"editableCalendars":[{"calendarSrno":7,"calendarName":"Work","calendarRole":"OWNER","calendarType":"PERSONAL","calendarColor":"00AA00"}],"viewOnlyCalendars":[{"calendarSrno":"8"}],"projectCalendars":[{"calendarSrno":"9","colaboSrno":"12"}]}`)
+		case "GET /user/calendars/events":
+			if q.Get("startDateTime") != "20260601090000" || q.Get("endDateTime") != "20260601100000" || q.Get("pageSize") != "100" {
+				t.Error(q)
+			}
+			switch q.Get("cursor") {
+			case "0":
+				success(w, `{"events":[`+event+`],"hasNext":true,"lastCursor":1}`)
+			case "1":
+				success(w, `{"events":[`+strings.Replace(event, `"A"`, `"B"`, 1)+`],"hasNext":true,"lastCursor":-1}`)
+			default:
+				t.Error(q)
+				http.NotFound(w, r)
+			}
+		case "GET /user/calendars/events/101":
+			if q.Get("eventStartDateTime") != "20260601090000" || q.Get("eventFinishDateTime") != "20260601100000" {
+				t.Error(q)
+			}
+			success(w, `{"event":`+strings.TrimSuffix(event, "}")+`,"location":"Room","attendances":[{"attendanceName":"Organizer"},{"attendanceInfo":"guest"}]}}`)
+		case "POST /user/calendars/events":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil ||
+				body["calendarSrno"] != "7" || body["eventName"] != "Review" || body["eventBody"] != "Notes" || body["location"] != "Room" ||
+				body["allDayYn"] != "N" || body["publicYn"] != "Y" || body["publicNameYn"] != "N" || body["gmtTime"] != "GMT+09:00" ||
+				body["eventStartTimestamp"] != "20260601090000" || body["eventFinishTimestamp"] != "20260601100000" || body["repeatEvents"] == nil {
+				t.Error(body, err)
+			}
+			success(w, `{"eventSrno":101,"repeatSrno":"5"}`)
+		default:
+			t.Error(r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	ctx := t.Context()
+	cal, err := c.FetchCalendars(ctx)
+	if err != nil || len(cal) != 3 || cal[0].Group != "editable" || cal[0].CalendarRole != "OWNER" || cal[0].Color != "00AA00" || cal[1].Group != "viewOnly" || cal[2].Group != "project" || cal[2].ColaboSrno != "12" {
+		t.Fatal(cal, err)
+	}
+	events, err := c.FetchCalendarEvents(ctx, start, end)
+	if err != nil || len(events) != 2 || events[0].EventKey == events[1].EventKey {
+		t.Fatal(events, err)
+	}
+	e := events[0]
+	if !e.AllDay || e.CalendarSrno != "7" || !e.StartAt.Equal(start) || !e.EndAt.Equal(end) || e.Color != "00AA00" || e.Timezone != "Asia/Seoul" || e.RepeatInstanceID != "A" || e.ColaboSrno != "12" {
+		t.Fatal(e)
+	}
+	detail, err := c.FetchCalendarEvent(ctx, e.EventSrno, e.StartRaw, e.EndRaw)
+	if err != nil || detail.Location != "Room" || strings.Join(detail.Attendees, ",") != "Organizer,guest" {
+		t.Fatal(detail, err)
+	}
+	result, err := c.CreateCalendarEvent(ctx, CreateEventRequest{CalendarSrno: "7", Title: "Review", Body: "Notes", Location: "Room", StartAt: start, EndAt: end, Public: true, RepeatEvents: []RepeatEvent{{RepeatType: "DAILY", RepeatPeriod: "1"}}})
+	if err != nil || result.EventSrno != "101" || result.RepeatSrno != "5" {
+		t.Fatal(result, err)
+	}
+}
+
+func TestFlowChat(t *testing.T) {
+	c := testFlowClient(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /user/chats":
+			if q.Get("cursor") != "0" || q.Get("size") != "100" {
+				t.Error(q)
+			}
+			success(w, `{"chatRooms":[{"roomId":"1","title":"Updates","type":"3","projectId":2,"participantCount":4,"unreadCount":1,"lastMessage":"Hi","lastMessageDateTime":"20260601120000"}],"hasNext":true,"lastCursor":-1}`)
+		case "GET /user/chats/1/messages":
+			if !q.Has("cursor") {
+				t.Error("missing first cursor")
+			}
+			switch q.Get("cursor") {
+			case "":
+				if q.Get("size") != "50" {
+					t.Error(q)
+				}
+				success(w, `{"messages":[{"messageId":"003","registerId":"guest","registerName":"Guest","contents":"Hi","registeredDateTime":"20260601120000","attachments":[{"attachId":5,"fileName":"doc","fileSize":10}]}],"lastCursor":"a&b+?","hasNext":true}`)
+			case "a&b+?":
+				success(w, `{"messages":[{"messageId":"002"}],"hasNext":true,"lastCursor":"older"}`)
+			case "older":
+				success(w, `{"messages":[],"hasNext":true,"lastCursor":null}`)
+			default:
+				t.Error(q)
+				http.NotFound(w, r)
+			}
+		case "POST /user/chats/1/messages":
+			var b map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&b); err != nil || len(b) != 1 || b["contents"] != "hello" {
+				t.Error(b, err)
+			}
+			success(w, `{"messageId":4}`)
+		default:
+			t.Error(r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	ctx := t.Context()
+	rooms, err := c.FetchChatRooms(ctx)
+	if err != nil || len(rooms) != 1 || rooms[0].ProjectID != "2" || rooms[0].ParticipantCount != 4 || rooms[0].UnreadCount != 1 || rooms[0].LastMessageAt.UTC().Hour() != 3 {
+		t.Fatal(rooms, err)
+	}
+	msgs, err := c.FetchChatMessages(ctx, "1", 100)
+	if err != nil || len(msgs) != 2 || msgs[0].MessageID != "003" || msgs[0].RoomID != "1" || msgs[0].RegisterID != "guest" ||
+		msgs[0].RegisterName != "Guest" || msgs[0].Contents != "Hi" || !msgs[0].RegisteredAt.Equal(rooms[0].LastMessageAt) ||
+		len(msgs[0].Attachments) != 1 || msgs[0].Attachments[0] != (ChatAttachment{"5", "doc", 10}) || msgs[1].MessageID != "002" {
+		t.Fatal(msgs, err)
+	}
+	sent, err := c.SendChatMessage(ctx, "1", "hello")
+	if err != nil || sent.MessageID != "4" {
+		t.Fatal(sent, err)
+	}
+	if _, err := c.SendChatMessage(ctx, "../1", "hello"); err == nil {
+		t.Fatal("accepted invalid room")
+	}
+}
+
+func TestChatCursorCycleAndLimit(t *testing.T) {
+	c := testFlowClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("size") {
+		case "1":
+			fmt.Fprint(w, `{"messages":[{"messageId":"1"},{"messageId":"2"}],"hasNext":true,"lastCursor":"unused"}`)
+		case "2":
+			success(w, `{"messages":[],"hasNext":true,"lastCursor":"same"}`)
+		default:
+			t.Error("bad limit")
+			http.NotFound(w, r)
+		}
+	})
+	if rows, err := c.FetchChatMessages(t.Context(), "room", 1); err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	if rows, err := c.FetchChatMessages(t.Context(), "room", 2); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestFlowNativePublish(t *testing.T) {
+	c := testFlowClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/user/posts/projects/p" {
+			t.Error(r.Method, r.URL.Path)
+		}
+		var body struct {
+			Title, Contents string
+			Files           []PostFile
+		}
+		d := json.NewDecoder(r.Body)
+		d.DisallowUnknownFields()
+		if err := d.Decode(&body); err != nil || body.Title != "Topic" || body.Contents != "Notes" || len(body.Files) != 1 || body.Files[0].FileName != "note.txt" || string(body.Files[0].FileContents) != "text" {
+			t.Error(body, err)
+		}
+		success(w, `{"projectId":"p","postId":45,"tinyUrl":"https://example.test/post"}`)
+	})
+	in := PublishRequest{ProjectRef: "p", Title: "Topic", Body: "Notes", Files: []PostFile{{"note.txt", []byte("text")}}, IdempotencyKey: rand.Text()}
+	receipt, err := c.Publish(t.Context(), in)
+	if err != nil || receipt.ID != "45" || receipt.URL != "https://example.test/post" || receipt.IdempotencyKey != in.IdempotencyKey {
+		t.Fatal(receipt, err)
 	}
 }

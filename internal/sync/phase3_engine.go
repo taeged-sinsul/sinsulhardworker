@@ -476,3 +476,75 @@ func (e *Engine) FlowPublish(ctx context.Context, in flow.PublishRequest) (flow.
 	}
 	return withSession(ctx, e, func(ctx context.Context, s Session) (flow.PublishReceipt, error) { return r.FlowPublish(ctx, s, in) })
 }
+
+func (e *Engine) FlowSyncNow(ctx context.Context) error {
+	r, ok := e.remote.(FlowV2Remote)
+	if !ok {
+		return ErrUnsupported
+	}
+	return e.run(ctx, false, false, func(s *Session) error { return e.send(ctx, s, r.FlowSyncNow) })
+}
+
+func (e *Engine) FlowProjects(ctx context.Context) ([]flow.Project, error) {
+	r, ok := e.remote.(FlowV2Remote)
+	if !ok {
+		return nil, ErrUnsupported
+	}
+	return withSession(ctx, e, r.FlowProjects)
+}
+
+func (e *Engine) FlowCalendars(ctx context.Context) ([]flow.CalendarMeta, error) {
+	r, ok := e.remote.(FlowV2Remote)
+	if !ok {
+		return nil, ErrUnsupported
+	}
+	return withSession(ctx, e, r.FlowCalendars)
+}
+
+func (e *Engine) FlowCalendarEvents(ctx context.Context, start, end time.Time) ([]flow.CalendarEvent, error) {
+	r, ok := e.remote.(FlowV2Remote)
+	if !ok {
+		return nil, ErrUnsupported
+	}
+	return withSession(ctx, e, func(ctx context.Context, s Session) ([]flow.CalendarEvent, error) {
+		return r.FlowCalendarEvents(ctx, s, start, end)
+	})
+}
+
+func (e *Engine) FlowCreateCalendarEvent(ctx context.Context, in flow.CreateEventRequest) (flow.CreateEventResult, error) {
+	r, ok := e.remote.(FlowV2Remote)
+	if !ok {
+		return flow.CreateEventResult{}, ErrUnsupported
+	}
+	return withSession(ctx, e, func(ctx context.Context, s Session) (flow.CreateEventResult, error) {
+		return r.FlowCreateCalendarEvent(ctx, s, in)
+	})
+}
+
+func (e *Engine) FlowChatRooms(ctx context.Context) ([]flow.ChatRoom, error) {
+	r, ok := e.remote.(FlowV2Remote)
+	if !ok {
+		return nil, ErrUnsupported
+	}
+	return withSession(ctx, e, r.FlowChatRooms)
+}
+
+func (e *Engine) FlowChatMessages(ctx context.Context, roomID string, limit int) ([]flow.ChatMessage, error) {
+	r, ok := e.remote.(FlowV2Remote)
+	if !ok {
+		return nil, ErrUnsupported
+	}
+	return withSession(ctx, e, func(ctx context.Context, s Session) ([]flow.ChatMessage, error) {
+		return r.FlowChatMessages(ctx, s, roomID, limit)
+	})
+}
+
+func (e *Engine) FlowSendChatMessage(ctx context.Context, roomID, contents string) (flow.SendMessageResult, error) {
+	r, ok := e.remote.(FlowV2Remote)
+	if !ok {
+		return flow.SendMessageResult{}, ErrUnsupported
+	}
+	return withSession(ctx, e, func(ctx context.Context, s Session) (flow.SendMessageResult, error) {
+		return r.FlowSendChatMessage(ctx, s, roomID, contents)
+	})
+}

@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"errors"
+	"time"
 
 	"sinsulhardworker/internal/connector/flow"
 	"sinsulhardworker/internal/domain"
@@ -47,4 +48,16 @@ type FlowRemote interface {
 	FlowStatus(context.Context, Session) (FlowStatus, error)
 	FlowItems(ctx context.Context, s Session, project string) ([]flow.Item, error)
 	FlowPublish(context.Context, Session, flow.PublishRequest) (flow.PublishReceipt, error)
+}
+
+// FlowV2Remote is optional so existing adapters can still provide FlowRemote.
+type FlowV2Remote interface {
+	FlowSyncNow(context.Context, Session) error
+	FlowProjects(context.Context, Session) ([]flow.Project, error)
+	FlowCalendars(context.Context, Session) ([]flow.CalendarMeta, error)
+	FlowCalendarEvents(ctx context.Context, s Session, start, end time.Time) ([]flow.CalendarEvent, error)
+	FlowCreateCalendarEvent(context.Context, Session, flow.CreateEventRequest) (flow.CreateEventResult, error)
+	FlowChatRooms(context.Context, Session) ([]flow.ChatRoom, error)
+	FlowChatMessages(ctx context.Context, s Session, roomID string, limit int) ([]flow.ChatMessage, error)
+	FlowSendChatMessage(ctx context.Context, s Session, roomID, contents string) (flow.SendMessageResult, error)
 }

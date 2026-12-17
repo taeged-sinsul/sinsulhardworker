@@ -32,10 +32,11 @@ const (
 	reconcileMain     = co.WM_APP + 4
 	saveTimer         = 1
 	presentationTimer = 2
-	linksTab          = 3
-	historyTab        = 4
-	settingsTab       = 5
-	reviewTab         = 6
+	flowTab           = 3
+	linksTab          = 4
+	historyTab        = 5
+	settingsTab       = 6
+	reviewTab         = 7
 	csDropShadow      = 0x00020000
 )
 
@@ -79,6 +80,8 @@ type app struct {
 	queueMu                          sync.Mutex
 	queue                            []func()
 	wakePosted                       bool
+	flowRefreshAt                    time.Time // last SSE-driven Flow reload
+	flowRefreshQueued                bool      // a trailing SSE reload is scheduled
 }
 
 // The scheduler plans and dispatches on the window thread. A cancelled timer
@@ -377,7 +380,9 @@ func (a *app) open() {
 	a.reconcile()
 }
 
-func (a *app) navigate(tab int) {
+func (a *app) navigate(tab int) { a.navigateGroup(tab, 0) }
+
+func (a *app) navigateGroup(tab, group int) {
 	if !a.flush() {
 		return
 	}
@@ -389,9 +394,9 @@ func (a *app) navigate(tab int) {
 	a.tab = tab
 	p := a.pages[tab]
 	if p == nil {
-		p = &page{app: a}
+		p = &page{app: a, active: group}
 		a.pages[tab] = p
-		[]func(){p.journal, p.routines, p.oneOffs, p.integrations, p.history, p.preferences, p.reviewPage}[tab]()
+		[]func(){p.journal, p.routines, p.oneOffs, p.flowPage, p.integrations, p.history, p.preferences, p.reviewPage}[tab]()
 	}
 	p.layout()
 	if p.refresh != nil {
@@ -523,6 +528,9 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 		brush := a.whiteBrush
 		c := a.byHandle[win.HWND(lp)]
 		dc.SetTextColor(color(body))
+		if c != nil && c.kind == ctlStatic {
+			dc.SetTextColor(color(blue))
+		}
 		if c != nil && c.kind == ctlEdit && msg == co.WM_CTLCOLORSTATIC {
 			// Read-only and disabled text boxes.
 			brush = a.greyBrush

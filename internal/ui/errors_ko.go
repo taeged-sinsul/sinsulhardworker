@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"sinsulhardworker/internal/ai"
+	"sinsulhardworker/internal/connector/flow"
 	"sinsulhardworker/internal/domain"
 	"sinsulhardworker/internal/remote/pbclient"
 	"sinsulhardworker/internal/report/dual"
@@ -98,7 +99,18 @@ func explainKO(err error) string {
 	if errors.As(err, &k) {
 		return string(k)
 	}
-	const flowSetup = "설정의 연동 탭에서 플로우 주소와 키를 확인해 주세요. 서버 방식은 관리자에게 연동 경로와 키 설정을 요청해 주세요."
+	const flowSetup = "설정의 연동 탭에서 플로우 주소와 개인 키를 확인해 주세요."
+	const flowAuth = "Flow API 키 인증에 실패했습니다. 설정에서 개인 API 키를 확인해 주세요."
+	const flowForbidden = "현재 Flow 요금제 또는 API 키 권한으로 사용할 수 없는 기능입니다."
+	const flowLimit = "Flow API 요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
+	switch {
+	case errors.Is(err, flow.ErrRateLimited):
+		return flowLimit
+	case errors.Is(err, flow.ErrForbidden):
+		return flowForbidden
+	case errors.Is(err, flow.ErrUnauthorized):
+		return flowAuth
+	}
 	const tooLarge = "S3에는 50메비바이트 이하의 파일만 저장할 수 있습니다."
 	const badKey = "S3 키를 확인해 주세요. 빈 경로, 점으로 시작하는 이름, 역슬래시, 콜론은 사용할 수 없습니다."
 	if errors.Is(err, syncengine.ErrFlowNotConfigured) {
@@ -107,7 +119,17 @@ func explainKO(err error) string {
 	var pb *pbclient.APIError
 	if errors.As(err, &pb) {
 		code, _ := pb.Data["code"].(string)
+		upstream, _ := pb.Data["flowCode"].(string)
 		switch {
+		case code == "FORBIDDEN_ERROR" || upstream == "FORBIDDEN_ERROR" || code == "flow_auth_failed" && fmt.Sprint(pb.Data["upstreamStatus"]) == "403":
+			return flowForbidden
+		case code == "flow_auth_failed" || upstream == "UNAUTHORIZED_ERROR" || code == "UNAUTHORIZED_ERROR":
+			return flowAuth
+		case code == "flow_rate_limited" || pb.Status == 429 && strings.Contains(pb.Path, "/flow/"):
+			return flowLimit
+		case code == "flow_not_found":
+			// Upstream Flow 404, not a missing PocketBase route.
+			return "요청한 Flow 채팅방 또는 일정을 찾을 수 없습니다."
 		case (pb.Status == 503 || pb.Status == 412) && (strings.Contains(pb.Path, "/flow/") || strings.HasPrefix(code, "flow_")):
 			return flowSetup
 		case pb.Status == 412 && strings.Contains(pb.Path, "/s3/"):
@@ -169,8 +191,18 @@ func explainKO(err error) string {
 		return "시그널 정보를 확인할 수 없습니다. 목록을 새로고침해 주세요."
 	case containsAny(low, "flow http 503", "flow http 412", "flow requires", "missing flow api", "missing flow credentials"):
 		return flowSetup
-	case containsAny(low, "flow http 401", "flow http 403"):
-		return "플로우 인증에 실패했습니다. 연동 키와 권한을 확인해 주세요."
+	case containsAny(low, "flow http 401", "flow_auth_failed", "unauthorized_error"):
+		return flowAuth
+	case containsAny(low, "flow http 403", "forbidden_error"):
+		return flowForbidden
+	case containsAny(low, "flow http 429", "flow_rate_limited"):
+		return flowLimit
+	case strings.Contains(low, "flow sync incomplete"):
+		return "Flow 동기화가 일부 완료되지 않았습니다. 잠시 후 다시 시도해 주세요."
+	case strings.Contains(low, "flow chat"):
+		return "채팅방과 메시지 길이를 확인해 주세요."
+	case strings.Contains(low, "flow event"):
+		return "일정의 제목과 내용, 날짜 및 시간을 확인해 주세요."
 	case containsAny(low, "flow project", "flow title", "flow body", "flow publish fields"):
 		return "게시할 프로젝트와 제목, 본문 길이를 확인해 주세요."
 	case containsAny(low, "flow http", "flow network", "invalid flow", "missing flow"):

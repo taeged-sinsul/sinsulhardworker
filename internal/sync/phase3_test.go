@@ -2,13 +2,16 @@ package sync
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"sinsulhardworker/internal/connector/flow"
 	"sinsulhardworker/internal/domain"
 	"sinsulhardworker/internal/remote/pbclient"
 )
@@ -289,5 +292,117 @@ func TestLocalActivitySurvivesLogFailures(t *testing.T) {
 	must(t, err)
 	if len(logs) != 3 || len(r.logs) != 1 || logs[1].ID != r.logs[0].ID || logs[0].Status != "ok" {
 		t.Fatal(logs)
+	}
+}
+
+type flowRemote struct {
+	*mock
+	syncs            int
+	create           flow.CreateEventRequest
+	limit            int
+	roomID, contents string
+}
+
+func (r *flowRemote) FlowSyncNow(_ context.Context, s Session) error {
+	r.syncs++
+	return r.check(s)
+}
+
+func (r *flowRemote) FlowProjects(_ context.Context, s Session) ([]flow.Project, error) {
+	return []flow.Project{{ProjectID: "p"}}, r.check(s)
+}
+
+func (r *flowRemote) FlowCalendars(_ context.Context, s Session) ([]flow.CalendarMeta, error) {
+	return []flow.CalendarMeta{{CalendarSrno: "c"}}, r.check(s)
+}
+
+func (r *flowRemote) FlowCalendarEvents(_ context.Context, s Session, start, end time.Time) ([]flow.CalendarEvent, error) {
+	return []flow.CalendarEvent{{EventKey: "e", StartAt: start, EndAt: end}}, r.check(s)
+}
+
+func (r *flowRemote) FlowCreateCalendarEvent(_ context.Context, s Session, in flow.CreateEventRequest) (flow.CreateEventResult, error) {
+	r.create = in
+	return flow.CreateEventResult{EventSrno: "e"}, r.check(s)
+}
+
+func (r *flowRemote) FlowChatRooms(_ context.Context, s Session) ([]flow.ChatRoom, error) {
+	return []flow.ChatRoom{{RoomID: "r"}}, r.check(s)
+}
+
+func (r *flowRemote) FlowChatMessages(_ context.Context, s Session, roomID string, limit int) ([]flow.ChatMessage, error) {
+	r.limit = limit
+	return []flow.ChatMessage{{RoomID: roomID, MessageID: "m"}}, r.check(s)
+}
+
+func (r *flowRemote) FlowSendChatMessage(_ context.Context, s Session, roomID, contents string) (flow.SendMessageResult, error) {
+	r.roomID, r.contents = roomID, contents
+	return flow.SendMessageResult{MessageID: "sent"}, r.check(s)
+}
+
+func TestFlowV2Session(t *testing.T) {
+	r := &flowRemote{mock: server()}
+	e, _, v := device(t, r.mock)
+	ctx := t.Context()
+	if err := e.FlowSyncNow(ctx); !errors.Is(err, ErrUnsupported) {
+		t.Fatal(err)
+	}
+	if _, err := e.FlowChatRooms(ctx); !errors.Is(err, ErrUnsupported) {
+		t.Fatal(err)
+	}
+	e.remote = r
+	if _, err := e.FlowCalendars(ctx); !errors.Is(err, ErrAuthNeeded) {
+		t.Fatal(err)
+	}
+	login(t, e)
+	claims := fmt.Sprintf(`{"exp":%d}`, time.Now().Add(time.Hour).Unix())
+	token := "header." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".sig"
+	r.tokens[token] = true
+	v[TokenSecretKey] = []byte(token)
+	must(t, e.FlowSyncNow(ctx))
+	if r.syncs != 1 || r.refreshes != 1 || string(v[TokenSecretKey]) == token {
+		t.Fatal("missing proactive refresh")
+	}
+	r.expired = true
+	projects, err := e.FlowProjects(ctx)
+	must(t, err)
+	if len(projects) != 1 || projects[0].ProjectID != "p" || r.refreshes != 2 {
+		t.Fatal(projects, r.refreshes)
+	}
+	cal, err := e.FlowCalendars(ctx)
+	must(t, err)
+	if len(cal) != 1 || cal[0].CalendarSrno != "c" {
+		t.Fatal(cal)
+	}
+	start := time.Now()
+	end := start.Add(time.Hour)
+	events, err := e.FlowCalendarEvents(ctx, start, end)
+	must(t, err)
+	if len(events) != 1 || events[0].EventKey != "e" || events[0].StartAt != start || events[0].EndAt != end {
+		t.Fatal(events)
+	}
+	result, err := e.FlowCreateCalendarEvent(ctx, flow.CreateEventRequest{CalendarSrno: "c", Title: "Event", StartAt: start, EndAt: end})
+	must(t, err)
+	if result.EventSrno != "e" || r.create.CalendarSrno != "c" || r.create.Title != "Event" || r.create.StartAt != start || r.create.EndAt != end {
+		t.Fatal(result)
+	}
+	rooms, err := e.FlowChatRooms(ctx)
+	must(t, err)
+	if len(rooms) != 1 || rooms[0].RoomID != "r" {
+		t.Fatal(rooms)
+	}
+	msgs, err := e.FlowChatMessages(ctx, "r", 17)
+	must(t, err)
+	if len(msgs) != 1 || msgs[0].RoomID != "r" || msgs[0].MessageID != "m" || r.limit != 17 {
+		t.Fatal(msgs)
+	}
+	r.expired = true
+	sent, err := e.FlowSendChatMessage(ctx, "r", "hello")
+	must(t, err)
+	if sent.MessageID != "sent" || r.roomID != "r" || r.contents != "hello" || r.refreshes != 3 {
+		t.Fatal(sent)
+	}
+	r.down = true
+	if _, err := e.FlowProjects(ctx); !errors.Is(err, offline) {
+		t.Fatal(err)
 	}
 }

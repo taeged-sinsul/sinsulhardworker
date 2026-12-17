@@ -11,8 +11,8 @@ import (
 	platform "sinsulhardworker/internal/platform/windows"
 )
 
-var tabs = []string{"오늘 / 일지", "반복 루틴", "단발성 업무", "연동 · 파일", "이력", "설정"}
-var icons = []string{"", "", "", "", "", ""}
+var tabs = []string{"오늘 / 일지", "반복 루틴", "단발성 업무", "Flow", "연동 · 파일", "이력", "설정"}
+var icons = []string{"", "", "", "\ue8bd", "", "", ""}
 
 // Palette.
 const (

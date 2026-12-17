@@ -5,7 +5,12 @@
 // Routes:
 //   GET  /api/shw/health                 (public)
 //   GET  /api/shw/bootstrap              (users auth)  ?deviceId=&deviceName=&appVersion=
-//   PUT  /api/shw/keys                   (users auth)
+//        keys: { openai, gemini, flow, openaiSource, geminiSource, flowSource }
+//        keys.flow is ONLY the caller's own saved shw_user_keys.flow_api_key
+//        (flowSource "user" | ""); the SHW_FLOW_API_KEY env fallback is never exported.
+//   PUT  /api/shw/keys                   (users auth)  { openai?, gemini?, flow? }
+//        omitted/null = untouched, "" = clear, non-empty = store (sealed when
+//        SHW_KEYS_ENC_KEY is set) -> { ok, hasOpenAI, hasGemini, hasFlow, *Source }
 //   POST /api/shw/sync/push              (users auth)
 //   GET  /api/shw/sync/pull              (users auth)  ?cursor=0&limit=200
 //   GET  /api/shw/sync/snapshot/full     (users auth)
@@ -221,7 +226,19 @@ function __shwSyncApiHandler(e) {
             gemini = $os.getenv("SHW_GEMINI_API_KEY") || ""
             geminiSource = gemini ? "env" : ""
         }
-        return { openai: openai, gemini: gemini, openaiSource: openaiSource, geminiSource: geminiSource }
+        // Flow: ONLY the owner's own saved key is ever returned to the client.
+        // The server-wide SHW_FLOW_API_KEY fallback stays server-side (used by
+        // shw_flow.pb.js) and is reported here as a boolean only.
+        const flow = rec ? openKey(rec.getString("flow_api_key")) : ""
+        return {
+            openai: openai,
+            gemini: gemini,
+            flow: flow,
+            openaiSource: openaiSource,
+            geminiSource: geminiSource,
+            flowSource: flow ? "user" : "",
+            flowServerFallback: !!($os.getenv("SHW_FLOW_API_KEY") || ""),
+        }
     }
 
     function templateDTO(r) {
@@ -329,8 +346,10 @@ function __shwSyncApiHandler(e) {
             keys: {
                 openai: keys.openai,
                 gemini: keys.gemini,
+                flow: keys.flow, // owner's saved key only (never the env fallback)
                 openaiSource: keys.openaiSource,
                 geminiSource: keys.geminiSource,
+                flowSource: keys.flowSource, // "user" | ""
             },
             templates: listTemplates($app),
             latestSnapshot: latestSnapshot($app),
@@ -340,7 +359,8 @@ function __shwSyncApiHandler(e) {
     function handleSaveKeys() {
         const body = readJSONBody(64 * 1024)
         const updates = {}
-        const fields = { openai: "openai_api_key", gemini: "gemini_api_key" }
+        // undefined/null => untouched, "" => clear, non-empty => sealKey() + store
+        const fields = { openai: "openai_api_key", gemini: "gemini_api_key", flow: "flow_api_key" }
 
         for (const k of Object.keys(fields)) {
             const v = body[k]
@@ -382,8 +402,11 @@ function __shwSyncApiHandler(e) {
             ok: true,
             hasOpenAI: !!keys.openai,
             hasGemini: !!keys.gemini,
+            // effective availability: the owner's key or the server fallback
+            hasFlow: !!keys.flow || keys.flowServerFallback,
             openaiSource: keys.openaiSource,
             geminiSource: keys.geminiSource,
+            flowSource: keys.flowSource ? keys.flowSource : keys.flowServerFallback ? "env" : "",
         })
     }
 

@@ -1,11 +1,13 @@
 package sync
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	"sinsulhardworker/internal/connector/flow"
 	"sinsulhardworker/internal/domain"
@@ -69,7 +71,8 @@ func (p *PBRemote) Bootstrap(ctx context.Context, s Session) (Bootstrap, error) 
 	if r.UserID != "" && r.UserID != s.UserID {
 		return Bootstrap{}, sqlite.ErrAccountMismatch
 	}
-	b := Bootstrap{Cursor: r.Cursor, Keys: Keys{r.Keys.OpenAI, r.Keys.Gemini}}
+	b := Bootstrap{Cursor: r.Cursor, Keys: Keys{OpenAI: r.Keys.OpenAI, Gemini: r.Keys.Gemini, Flow: r.Keys.Flow,
+		OpenAISource: r.Keys.OpenAISource, GeminiSource: r.Keys.GeminiSource, FlowSource: r.Keys.FlowSource}}
 	for _, t := range r.Templates {
 		at, err := pbclient.ParseTime(t.UpdatedAt)
 		if err != nil {
@@ -84,7 +87,7 @@ func (p *PBRemote) Bootstrap(ctx context.Context, s Session) (Bootstrap, error) 
 }
 
 func (p *PBRemote) SaveKeys(ctx context.Context, s Session, k KeysUpdate) error {
-	_, err := p.client(s).SaveKeys(ctx, pbclient.KeysUpdate{OpenAI: k.OpenAI, Gemini: k.Gemini})
+	_, err := p.client(s).SaveKeys(ctx, pbclient.KeysUpdate{OpenAI: k.OpenAI, Gemini: k.Gemini, Flow: k.Flow})
 	return pbError(err)
 }
 
@@ -153,8 +156,13 @@ func (p *PBRemote) UploadDBSnapshot(ctx context.Context, s Session, path, sha st
 	return pbError(err)
 }
 
+const (
+	flowCalendarTopic = "shw_flow_calendar/*"
+	flowChatsTopic    = "shw_flow_chats/*"
+)
+
 func (p *PBRemote) SubscribeRealtime(ctx context.Context, s Session, trigger func(string)) error {
-	topics := []string{pbclient.CollectionSyncChanges + "/*", pbclient.CollectionSignals + "/*"}
+	topics := []string{pbclient.CollectionSyncChanges + "/*", pbclient.CollectionSignals + "/*", flowCalendarTopic, flowChatsTopic}
 	return pbError(p.client(s).SubscribeRealtime(ctx, topics, func(event pbclient.RealtimeEvent) { trigger(event.Topic) }))
 }
 
@@ -163,6 +171,7 @@ var (
 	_ LogReader    = (*PBRemote)(nil)
 	_ LogRemote    = (*PBRemote)(nil)
 	_ SignalRemote = (*PBRemote)(nil)
+	_ FlowV2Remote = (*PBRemote)(nil)
 	_ FlowRemote   = (*PBRemote)(nil)
 )
 
@@ -270,6 +279,9 @@ func (p *PBRemote) RunWatchers(ctx context.Context, s Session) error {
 }
 
 func flowError(err error) error {
+	if pbclient.IsFlowRateLimited(err) {
+		return errors.Join(flow.ErrRateLimited, err)
+	}
 	if pbclient.IsFlowNotConfigured(err) {
 		return errors.Join(ErrFlowNotConfigured, err)
 	}
@@ -299,4 +311,112 @@ func (p *PBRemote) FlowPublish(ctx context.Context, s Session, in flow.PublishRe
 		return flow.PublishReceipt{}, errors.New("invalid Flow receipt")
 	}
 	return flow.PublishReceipt{ID: v.ExternalID, URL: v.URL, Duplicate: v.Duplicate, IdempotencyKey: in.IdempotencyKey}, flowError(err)
+}
+
+func (p *PBRemote) FlowSyncNow(ctx context.Context, s Session) error {
+	v, err := p.client(s).FlowSyncNow(ctx)
+	if err != nil {
+		return flowError(err)
+	}
+	for _, failure := range v.Errors {
+		// These statuses come from Flow, not the PocketBase session.
+		switch {
+		case failure.Status == 401 || failure.Code == "UNAUTHORIZED_ERROR":
+			return flow.ErrUnauthorized
+		case failure.Status == 403 || failure.Code == "FORBIDDEN_ERROR":
+			return flow.ErrForbidden
+		case failure.Status == 429 || failure.Code == "flow_rate_limited":
+			return flow.ErrRateLimited
+		}
+	}
+	if !v.OK || len(v.Errors) > 0 {
+		return errors.New("Flow sync incomplete")
+	}
+	return nil
+}
+
+func (p *PBRemote) FlowProjects(ctx context.Context, s Session) ([]flow.Project, error) {
+	rows, err := p.client(s).FlowProjects(ctx, false)
+	out := make([]flow.Project, 0, len(rows))
+	for _, v := range rows {
+		out = append(out, flow.Project{ProjectID: v.ProjectID, Title: v.Title, ProjectURL: v.ProjectURL})
+	}
+	return out, flowError(err)
+}
+
+func (p *PBRemote) FlowCalendars(ctx context.Context, s Session) ([]flow.CalendarMeta, error) {
+	rows, err := p.client(s).FlowCalendars(ctx)
+	out := make([]flow.CalendarMeta, 0, len(rows))
+	for _, v := range rows {
+		out = append(out, flow.CalendarMeta{CalendarSrno: v.CalendarSrno, CalendarName: v.CalendarName, CalendarType: v.CalendarType, CalendarRole: v.CalendarRole, Group: v.GroupKind, Color: v.Color, ColaboSrno: v.ColaboSrno})
+	}
+	return out, flowError(err)
+}
+
+func (p *PBRemote) FlowCalendarEvents(ctx context.Context, s Session, start, end time.Time) ([]flow.CalendarEvent, error) {
+	rows, err := p.client(s).FlowCalendarEvents(ctx, start, end, false)
+	out := make([]flow.CalendarEvent, 0, len(rows))
+	for _, v := range rows {
+		event := flow.CalendarEvent{
+			EventKey: v.EKey, EventSrno: v.EventSrno, CalendarSrno: v.CalendarSrno, RepeatSrno: v.RepeatSrno, RepeatInstanceID: v.RepeatInstanceID,
+			Title: v.EventName, Body: v.EventBody, StartAt: v.StartTime(), EndAt: v.EndTime(), StartRaw: v.StartRaw, EndRaw: v.EndRaw,
+			AllDay: v.AllDay, Timezone: v.Timezone, Location: v.Location, ColaboSrno: v.ColaboSrno, Color: v.EventColor,
+		}
+		for _, a := range v.Attendees {
+			if name := cmp.Or(a.Name, a.ID); name != "" {
+				event.Attendees = append(event.Attendees, name)
+			}
+		}
+		out = append(out, event)
+	}
+	return out, flowError(err)
+}
+
+func (p *PBRemote) FlowCreateCalendarEvent(ctx context.Context, s Session, in flow.CreateEventRequest) (flow.CreateEventResult, error) {
+	req := pbclient.FlowCreateEventRequest{CalendarSrno: in.CalendarSrno, EventName: in.Title, EventBody: in.Body, Location: in.Location,
+		Start: in.StartAt, End: in.EndAt, AllDay: in.AllDay, Public: &in.Public, PublicName: &in.PublicName, IdempotencyKey: in.IdempotencyKey}
+	if len(in.RepeatEvents) > 0 {
+		data, err := json.Marshal(in.RepeatEvents)
+		if err != nil {
+			return flow.CreateEventResult{}, err
+		}
+		req.RepeatEvents = data
+	}
+	v, err := p.client(s).FlowCreateCalendarEvent(ctx, req)
+	if err == nil && !v.OK {
+		err = errors.New("invalid Flow event receipt")
+	}
+	return flow.CreateEventResult{EventSrno: v.EventSrno, RepeatSrno: v.RepeatSrno}, flowError(err)
+}
+
+func (p *PBRemote) FlowChatRooms(ctx context.Context, s Session) ([]flow.ChatRoom, error) {
+	rows, err := p.client(s).FlowChatRooms(ctx, false)
+	out := make([]flow.ChatRoom, 0, len(rows))
+	for _, v := range rows {
+		at, _ := pbclient.ParseTime(v.LastMessageAt)
+		out = append(out, flow.ChatRoom{RoomID: v.RoomID, Title: v.Title, Type: v.RoomType, ProjectID: v.ProjectID,
+			ParticipantCount: v.ParticipantCount, UnreadCount: v.UnreadCount, LastMessage: v.LastMessage, LastMessageAt: at})
+	}
+	return out, flowError(err)
+}
+
+func (p *PBRemote) FlowChatMessages(ctx context.Context, s Session, roomID string, limit int) ([]flow.ChatMessage, error) {
+	rows, err := p.client(s).FlowChatMessages(ctx, roomID, limit, false)
+	out := make([]flow.ChatMessage, 0, len(rows))
+	for _, v := range rows {
+		msg := flow.ChatMessage{MessageID: v.MessageID, RoomID: v.RoomID, RegisterID: v.RegisterID, RegisterName: v.RegisterName, Contents: v.Contents, RegisteredAt: v.RegisteredTime()}
+		for _, a := range v.Attachments {
+			msg.Attachments = append(msg.Attachments, flow.ChatAttachment{AttachID: a.ID, FileName: a.Name, FileSize: a.Size})
+		}
+		out = append(out, msg)
+	}
+	return out, flowError(err)
+}
+
+func (p *PBRemote) FlowSendChatMessage(ctx context.Context, s Session, roomID, contents string) (flow.SendMessageResult, error) {
+	v, err := p.client(s).FlowSendChatMessage(ctx, roomID, contents)
+	if err == nil && !v.OK {
+		err = errors.New("invalid Flow message receipt")
+	}
+	return flow.SendMessageResult{MessageID: v.MessageID}, flowError(err)
 }

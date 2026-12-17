@@ -39,7 +39,7 @@ func TestPBRemotePartialKeyWireFormat(t *testing.T) {
 func TestPBRemoteEngine(t *testing.T) {
 	ctx := t.Context()
 	token, password, fileToken := rand.Text(), rand.Text(), rand.Text()
-	keys := pbclient.AIKeys{OpenAI: rand.Text(), Gemini: rand.Text()}
+	keys := pbclient.AIKeys{OpenAI: rand.Text(), Gemini: rand.Text(), Flow: rand.Text(), FlowSource: "user"}
 	md, sheet := "# 개인 일지", "통합 문서"
 	var down, expired, reset atomic.Bool
 	var pushes atomic.Int32
@@ -122,7 +122,7 @@ func TestPBRemoteEngine(t *testing.T) {
 		io.WriteString(w, `{"latestCursor":10,"nextCursor":10,"changes":[{"seq":9,"entityType":"daily_note","uid":"2026-03-02","revision":1,"payload":{"raw_text":"other"}},{"seq":10,"entityType":"daily_note","uid":"2026-03-01","revision":4,"payload":{"raw_text":"edited"}}]}`)
 	})
 	mux.HandleFunc("POST /api/collections/users/auth-refresh", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) })
-	replacement := Keys{rand.Text(), rand.Text()}
+	replacement := Keys{OpenAI: rand.Text(), Gemini: rand.Text()}
 	var uploads atomic.Int32
 	mux.HandleFunc("PUT /api/shw/keys", func(w http.ResponseWriter, r *http.Request) {
 		var body pbclient.AIKeys
@@ -172,7 +172,7 @@ func TestPBRemoteEngine(t *testing.T) {
 	engine := NewEngine(db, remote, secrets, dir)
 	result, err := engine.LoginAndSync(ctx, srv.URL, "me@example.test", password)
 	must(t, err)
-	if !result.Restored || result.Restore.Cursor != 8 || string(secrets[TokenSecretKey]) != token || string(secrets[OpenAIKey]) != keys.OpenAI || string(secrets[GeminiKey]) != keys.Gemini {
+	if !result.Restored || result.Restore.Cursor != 8 || string(secrets[TokenSecretKey]) != token || string(secrets[OpenAIKey]) != keys.OpenAI || string(secrets[GeminiKey]) != keys.Gemini || string(secrets[FlowKey]) != keys.Flow || engine.KeySources().Flow != "user" {
 		t.Fatal("bootstrap incomplete")
 	}
 	v, err := db.Settings()
@@ -266,12 +266,13 @@ func TestPBRealtimePull(t *testing.T) {
 			case <-r.Context().Done():
 				return
 			}
+			fmt.Fprint(w, "event: shw_flow_calendar/*\ndata: {}\n\nevent: shw_flow_chats/*\ndata: {}\n\n")
 			fmt.Fprint(w, "event: shw_signals/*\ndata: {}\n\n")
 			w.(http.Flusher).Flush()
 			<-r.Context().Done()
 		case "POST /api/realtime":
 			var v struct{ Subscriptions []string }
-			if json.NewDecoder(r.Body).Decode(&v) != nil || !slices.Equal(v.Subscriptions, []string{"shw_sync_changes/*", "shw_signals/*"}) || r.Header.Get("Authorization") != token {
+			if json.NewDecoder(r.Body).Decode(&v) != nil || !slices.Equal(v.Subscriptions, []string{"shw_sync_changes/*", "shw_signals/*", "shw_flow_calendar/*", "shw_flow_chats/*"}) || r.Header.Get("Authorization") != token {
 				t.Error("bad subscription")
 			}
 			w.WriteHeader(204)
@@ -288,6 +289,8 @@ func TestPBRealtimePull(t *testing.T) {
 	must(t, db.RecordSyncResult(""))
 	secrets := vault{TokenSecretKey: []byte(token)}
 	e := NewEngine(db, NewPBRemote("test", pbclient.WithRealtimeBackoff(50*time.Millisecond, 100*time.Millisecond)), secrets, t.TempDir())
+	updated := make(chan struct{}, 2)
+	e.OnFlowUpdated = func() { updated <- struct{}{} }
 	e.OnSignals = func() { received <- struct{}{} }
 	e.Start(ctx)
 	defer e.Stop()
@@ -306,6 +309,13 @@ func TestPBRealtimePull(t *testing.T) {
 	}
 	ready.Store(true)
 	close(signal)
+	for range 2 {
+		select {
+		case <-updated:
+		case <-ctx.Done():
+			t.Fatal("missed Flow update")
+		}
+	}
 	select {
 	case <-received:
 	case <-ctx.Done():
@@ -479,5 +489,91 @@ func TestPBIntegrationErrors(t *testing.T) {
 		if test.status == 409 && pbclient.StatusCode(pbError(raw)) != 409 {
 			t.Fatal("lost endpoint details")
 		}
+	}
+}
+
+func TestPBFlowV2(t *testing.T) {
+	key, token := rand.Text(), rand.Text()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != token {
+			t.Error("missing session")
+		}
+		var body map[string]any
+		if r.Method != "GET" {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "PUT /api/shw/keys":
+			if len(body) != 1 || body["flow"] != key {
+				t.Error("expected only Flow key")
+			}
+			io.WriteString(w, `{"ok":true}`)
+		case "POST /api/shw/flow/sync":
+			io.WriteString(w, `{"ok":true}`)
+		case "GET /api/shw/flow/projects":
+			io.WriteString(w, `{"items":[{"projectId":"p","title":"업무"}]}`)
+		case "GET /api/shw/flow/calendars":
+			io.WriteString(w, `{"items":[{"calendarSrno":"c","calendarName":"일정"}]}`)
+		case "GET /api/shw/flow/calendar":
+			if r.URL.Query().Get("start") == "" || r.URL.Query().Get("refresh") != "" {
+				t.Error("bad cached range")
+			}
+			io.WriteString(w, `{"items":[{"ekey":"e","calendarSrno":"c","start":"2026-05-01T00:00:00Z","eventName":"회의","attendees":[{"name":"참석자"}]}]}`)
+		case "POST /api/shw/flow/calendar/events":
+			if body["eventName"] != "회의" || body["calendarSrno"] != "c" || body["start"] != "2026-05-01T00:00:00Z" || body["idempotencyKey"] != "cal-key-1" {
+				t.Error("bad event")
+			}
+			io.WriteString(w, `{"ok":true,"eventSrno":"e"}`)
+		case "GET /api/shw/flow/chats":
+			io.WriteString(w, `{"items":[{"roomId":"r","unreadCount":3}]}`)
+		case "GET /api/shw/flow/chats/r/messages":
+			if r.URL.Query().Get("limit") != "37" {
+				t.Error("limit")
+			}
+			io.WriteString(w, `{"items":[{"roomId":"r","contents":"안녕","attachments":[{"name":"자료"}]}]}`)
+		case "POST /api/shw/flow/chats/r/messages":
+			if body["contents"] != "안녕" {
+				t.Error("body")
+			}
+			io.WriteString(w, `{"ok":true,"messageId":"m"}`)
+		default:
+			t.Error("unexpected request")
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	p := NewPBRemote("test")
+	s := Session{ServerURL: srv.URL, UserID: "owner", Token: token}
+	ctx := t.Context()
+	must(t, p.SaveKeys(ctx, s, KeysUpdate{Flow: &key}))
+	must(t, p.FlowSyncNow(ctx, s))
+	projects, err := p.FlowProjects(ctx, s)
+	must(t, err)
+	calendars, err := p.FlowCalendars(ctx, s)
+	must(t, err)
+	if projects[0].ProjectID != "p" || calendars[0].CalendarName != "일정" {
+		t.Fatal("metadata")
+	}
+	start := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	events, err := p.FlowCalendarEvents(ctx, s, start, start.AddDate(0, 1, 0))
+	must(t, err)
+	if events[0].Attendees[0] != "참석자" || !events[0].StartAt.Equal(start) {
+		t.Fatal("event")
+	}
+	created, err := p.FlowCreateCalendarEvent(ctx, s, flow.CreateEventRequest{CalendarSrno: "c", Title: "회의", StartAt: start, IdempotencyKey: "cal-key-1"})
+	must(t, err)
+	rooms, err := p.FlowChatRooms(ctx, s)
+	must(t, err)
+	msgs, err := p.FlowChatMessages(ctx, s, rooms[0].RoomID, 37)
+	must(t, err)
+	sent, err := p.FlowSendChatMessage(ctx, s, "r", msgs[0].Contents)
+	must(t, err)
+	if created.EventSrno != "e" || rooms[0].UnreadCount != 3 || msgs[0].Attachments[0].FileName != "자료" || sent.MessageID != "m" {
+		t.Fatal("Flow response")
+	}
+	if !errors.Is(flowError(&pbclient.APIError{Status: 429}), flow.ErrRateLimited) {
+		t.Fatal("rate limit")
 	}
 }

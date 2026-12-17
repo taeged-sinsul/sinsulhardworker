@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -219,6 +221,28 @@ func TestDesktopReport(t *testing.T) {
 		check(t, err)
 		t.Logf("controls clear, window %dx%d, client %dx%d", bounds.Right-bounds.Left, bounds.Bottom-bounds.Top, client.Right, client.Bottom)
 	}
+	checkFlow := func() {
+		t.Helper()
+		tab(flowTab)
+		for _, tc := range []struct{ tab, action string }{{"캘린더", "일정 등록"}, {"채팅", "전송"}, {"프로젝트", "게시"}} {
+			click(tc.tab)
+			if enabled(button(tc.action)) || enabled(button("새로고침")) {
+				t.Fatal("external action enabled in isolated Flow", tc.tab)
+			}
+			if len(controls("SysListView32")) != 1 {
+				t.Fatal("Flow list visibility", tc.tab)
+			}
+			checkLayout()
+		}
+	}
+	hasStatus := func(want string) bool {
+		for _, w := range controls("Static") {
+			if got, _ := w.GetWindowText(); got == want {
+				return true
+			}
+		}
+		return false
+	}
 	today := time.Now().Format(time.DateOnly)
 	write(0, "1. Test\r\n2. Test")
 	wait("autosave", func() bool { n, err := s.DailyNote(today); return err == nil && n.RawText == "1. Test\n2. Test" })
@@ -307,6 +331,7 @@ func TestDesktopReport(t *testing.T) {
 	click("활동 로그")
 	checkLayout()
 	click("새로고침")
+	checkFlow()
 	tab(historyTab)
 	button("폴더 열기")
 	tab(settingsTab)
@@ -370,6 +395,8 @@ func TestDesktopReport(t *testing.T) {
 	wait("maximize", main.IsZoomed)
 	time.Sleep(200 * time.Millisecond)
 	checkLayout()
+	checkFlow()
+	tab(settingsTab)
 	click("동기화")
 	checkSyncTab()
 	tab(linksTab)
@@ -397,6 +424,8 @@ func TestDesktopReport(t *testing.T) {
 		if r, _ := main.GetClientRect(); r.Right != 1920 || r.Bottom != 1009 {
 			t.Fatal("target size", r)
 		}
+		checkFlow()
+		tab(settingsTab)
 		click("연동")
 		checkLayout()
 		tab(linksTab)
@@ -450,6 +479,51 @@ func TestDesktopReport(t *testing.T) {
 			t.Fatal("saved key changed during provider switch")
 		}
 		clear(key)
+	}
+	// Verify the freshly rebuilt tab, including a saved notice in the footer.
+	for _, tc := range []struct{ tab, action string }{{"일반", "트레이 아이콘 표시"}, {"템플릿", "검사"}, {"AI", "지우기"}, {"동기화", "연결 확인"}, {"업데이트", "업데이트 확인"}, {"연동", "지우기"}} {
+		click(tc.tab)
+		old := button("저장")
+		click("저장")
+		wait("settings reload", func() bool { return old != button("저장") && hasStatus(settingsSaved) })
+		button(tc.action)
+		checkLayout()
+		if tc.tab == "AI" && len(controls("Edit")) != 3 {
+			t.Fatal("lost AI tab")
+		}
+	}
+	keyField := controls("Edit")[2]
+	if send(keyField, co.WM_GETTEXTLENGTH, 0, 0) != 0 || send(keyField, co.EM_GETPASSWORDCHAR, 0, 0) != '●' || !hasStatus("● 저장됨 (14자)") {
+		t.Fatal("missing or editable stored key preview")
+	}
+	click("지우기")
+	if !hasStatus("● 삭제 예정") {
+		t.Fatal("deletion not staged")
+	}
+	click("취소")
+	if !hasStatus("● 저장됨 (14자)") || hasStatus(settingsSaved) {
+		t.Fatal("cancel did not restore saved state")
+	}
+	write(2, "교체-테스트")
+	click("저장")
+	checkKey := func(want string) {
+		t.Helper()
+		b, err := (platform.Credentials{Store: s}).Load(platform.FlowToken)
+		defer clear(b)
+		check(t, err)
+		if string(b) != want {
+			t.Fatal("unexpected Flow credential")
+		}
+	}
+	checkKey("교체-테스트")
+	if !hasStatus("● 저장됨 (6자)") {
+		t.Fatal("stored length is not rune count")
+	}
+	click("지우기")
+	checkKey("교체-테스트")
+	click("저장")
+	if _, err := s.Secret(platform.FlowToken); !errors.Is(err, sql.ErrNoRows) || !hasStatus("○ 미등록") {
+		t.Fatal("explicit deletion failed", err)
 	}
 	// Signals share the silent popup but provide a separate dismiss action.
 	for _, status := range []string{"done", "dismissed"} {

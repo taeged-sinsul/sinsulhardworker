@@ -3,10 +3,11 @@ package domain
 import "time"
 
 const (
-	EntityManagedFile = "managed_file"
-	FlowPocketBase    = "pocketbase"
-	FlowDirect        = "direct"
-	FlowDisabled      = "disabled"
+	DefaultFlowBaseURL = "https://api.flow.team"
+	EntityManagedFile  = "managed_file"
+	FlowPocketBase     = "pocketbase"
+	FlowDirect         = "direct"
+	FlowDisabled       = "disabled"
 )
 
 type ManagedFile struct {

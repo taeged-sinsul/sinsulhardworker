@@ -427,13 +427,6 @@ func (p *page) preferences() {
 	})
 }
 
-const (
-	templateCopyNote      = "저장하면 앱 데이터 폴더로 복사합니다. 원본 파일을 삭제·이동해도 앱 내부 사본으로 계속 동작합니다."
-	templatesSaved        = "● 설정과 템플릿이 로컬 및 서버에 저장되었습니다."
-	templateUploadFailed  = "로컬에 저장되었으나 템플릿 업로드에 실패했습니다."
-	templateUploadContext = "템플릿을 로컬에 저장했으나 서버에 업로드하지 못했습니다."
-)
-
 // managedTemplates are the data-folder copies of the templates in the form.
 type managedTemplates struct {
 	paths   [2]string // personal, company

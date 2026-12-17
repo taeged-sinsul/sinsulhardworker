@@ -59,6 +59,15 @@ func step(what string, err error) error {
 
 const fallbackKO = "작업을 완료하지 못했습니다. 입력한 내용과 파일을 확인한 뒤 다시 시도해 주세요."
 
+// Template settings messages. They live here, not in a *_windows.go file, so
+// the Korean text checks in errors_ko_test.go compile on every platform.
+const (
+	templateCopyNote      = "저장하면 앱 데이터 폴더로 복사합니다. 원본 파일을 삭제·이동해도 앱 내부 사본으로 계속 동작합니다."
+	templatesSaved        = "● 설정과 템플릿이 로컬 및 서버에 저장되었습니다."
+	templateUploadFailed  = "로컬에 저장되었으나 템플릿 업로드에 실패했습니다."
+	templateUploadContext = "템플릿을 로컬에 저장했으나 서버에 업로드하지 못했습니다."
+)
+
 // FriendlyErrorKO is friendlyErrorKO for callers outside the package.
 func FriendlyErrorKO(context string, err error) string { return friendlyErrorKO(context, err) }
 

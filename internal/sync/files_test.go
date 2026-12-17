@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -29,11 +30,20 @@ func TestImportLocalTemplateCopiesAndDeduplicates(t *testing.T) {
 	if b, err := os.ReadFile(path); err != nil || string(b) != "# 일지\n" {
 		t.Fatal("managed copy lost with the original", err)
 	}
-	// Re-saving the managed copy, even spelled with another case, is a no-op.
-	again, sum2, changed, err := ImportLocalTemplate(data, PersonalTemplate, strings.ToUpper(path))
+	// Re-saving the managed copy is a no-op.
+	again, sum2, changed, err := ImportLocalTemplate(data, PersonalTemplate, path)
 	must(t, err)
-	if changed || sum2 != sum || !strings.EqualFold(again, path) {
+	if changed || sum2 != sum || again != path {
 		t.Fatal("re-import of the managed copy must not change anything", again, changed)
+	}
+	// Windows paths are case-insensitive, so another spelling names the same
+	// managed copy. Elsewhere the upper-cased path is a different, missing file.
+	if runtime.GOOS == "windows" {
+		again, sum2, changed, err := ImportLocalTemplate(data, PersonalTemplate, strings.ToUpper(path))
+		must(t, err)
+		if changed || sum2 != sum || !strings.EqualFold(again, path) {
+			t.Fatal("re-import of the managed copy spelled with another case must not change anything", again, changed)
+		}
 	}
 
 	for _, tc := range []struct {

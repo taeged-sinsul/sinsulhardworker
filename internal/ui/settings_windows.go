@@ -78,23 +78,19 @@ func (p *page) preferences() {
 
 	// 일반
 	p.group = groupGeneral
+	// The tray icon is always shown and minimizing always hides to it; only
+	// startup and closing are choices.
 	y := cardTop
-	p.card(cardX, y, cardW, 124)
+	p.card(cardX, y, cardW, 136)
 	p.cardHead(cardX, y, cardW, "동작", "시작과 트레이 동작", startupTip)
 	startup := p.check(268, y+44, 330, startupLabel, s.StartWithWindows)
 	startup.EnableWindow(!p.Isolated)
 	closeTray := p.check(268, y+76, 330, "닫을 때 트레이로 보내기", s.CloseToTray)
-	var tray, minimize *control
-	p.prop(func() {
-		tray = p.check(692, y+44, 330, "트레이 아이콘 표시", s.TrayIcon)
-		minimize = p.check(692, y+76, 330, "최소화 시 트레이로 보내기", s.MinimizeToTray)
-	})
-	tray.click = func() { closeTray.EnableWindow(tray.checked()); minimize.EnableWindow(tray.checked()) }
-	tray.click()
+	p.caption(272, y+106, 600, 20, trayAlwaysNote)
 
 	// Journals, reports, templates and backups all live in the data folder;
 	// it is shown read-only and cannot be moved from here.
-	y += 124 + cardGap
+	y += 136 + cardGap
 	p.card(cardX, y, cardW, 100)
 	p.cardHead(cardX, y, cardW, "데이터", dataHint, backupTip)
 	if p.Isolated {
@@ -111,19 +107,33 @@ func (p *page) preferences() {
 
 	// 템플릿
 	p.group = groupTemplate
+	// Template inputs show a short name, e.g. 앱 폴더에 보관됨 · 1a2b3c4d, and
+	// the full path on hover; the buttons beside them pick or clear a file.
+	// Each row is created in Tab order: input, then its buttons.
 	y = cardTop
-	p.card(cardX, y, cardW, 152)
+	label := func(path string) string { return templateLabel(p.DataDir, path) }
+	p.card(cardX, y, cardW, 166)
 	p.cardHead(cardX, y, cardW, "템플릿 파일", templateCopyHint, templateCopyNote)
 	p.label(labelX, y+rowStep, 124, "개인 템플릿 (.md)")
-	personal := p.edit(fieldX, y+rowStep, 544, fieldH, s.PersonalTemplatePath).cue("선택 사항 · Markdown 템플릿")
-	p.label(labelX, y+rowStep+validationStep, 124, "회사 템플릿 (.xlsx)")
-	company := p.edit(fieldX, y+rowStep+validationStep, 544, fieldH, s.CompanyTemplatePath).cue("일일 업무 보고 엑셀 양식")
+	personal := p.displayEdit(fieldX, y+rowStep, 544, s.PersonalTemplatePath, label).cue("선택 사항 · Markdown 템플릿")
+	var clearPersonal *control
 	p.right(func() {
 		p.button(952, y+rowStep, 84, "찾아보기", false, func() {
 			if v := p.pickFile("개인 템플릿 선택", personal.value(), "Markdown 문서 (*.md)", "*.md"); v != "" {
 				personal.set(v)
 			}
 		})
+		clearPersonal = p.ghost(1044, y+rowStep, 72, clearLabel, func() {
+			if personal.value() != "" {
+				personal.set("") // EN_CHANGE updates the button and dirty state.
+			}
+		})
+	})
+	personal.change = func() { clearPersonal.EnableWindow(personal.value() != "") }
+	personal.change()
+	p.label(labelX, y+rowStep+validationStep, 124, "회사 템플릿 (.xlsx)")
+	company := p.displayEdit(fieldX, y+rowStep+validationStep, 544, s.CompanyTemplatePath, label).cue("일일 업무 보고 엑셀 양식")
+	p.right(func() {
 		p.button(952, y+rowStep+validationStep, 84, "찾아보기", false, func() {
 			if v := p.pickFile("회사 템플릿 선택", company.value(), "Excel 통합 문서 (*.xlsx)", "*.xlsx"); v != "" {
 				company.set(v)
@@ -150,15 +160,15 @@ func (p *page) preferences() {
 	})
 
 	// Report folders and file names are fixed; only the author details vary.
-	y += 152 + cardGap
-	p.card(cardX, y, cardW, 152)
+	y += 166 + cardGap
+	p.card(cardX, y, cardW, 158)
 	p.cardHead(cardX, y, cardW, "작성 정보", authorHint, "")
 	p.label(labelX, y+rowStep, 124, "작성자")
 	var author, hire, count, mode *control
 	p.left(func() {
 		author = p.edit(fieldX, y+rowStep, 240, fieldH, s.AuthorName).cue("이름")
 		p.label(668, y+rowStep, 80, "입사일")
-		hire = p.edit(752, y+rowStep, 240, fieldH, s.HireDate).cue("YYYY-MM-DD")
+		hire = p.dateEdit(752, y+rowStep, 170, s.HireDate)
 		p.label(labelX, y+rowStep+validationStep, 124, "일수 계산")
 		count = p.combo(fieldX, y+rowStep+validationStep, 240, []string{"달력일", "영업일 (월~금)"}, 0)
 		p.label(668, y+rowStep+validationStep, 80, "오늘 D열")
@@ -241,7 +251,7 @@ func (p *page) preferences() {
 	pocket := func() bool { return !direct() }
 	y = cardTop
 	p.when(pocket, func() { p.card(cardX, y, cardW, 146) })
-	p.when(direct, func() { p.card(cardX, y, cardW, 238) })
+	p.when(direct, func() { p.card(cardX, y, cardW, 3*rowStep+validationStep+fieldH+20) })
 	p.cardHead(cardX, y, cardW, "Flow", "업무 게시와 일정 연동", flowTip)
 	p.label(labelX, y+rowStep, 124, "연동 방식")
 	flowMode = p.combo(fieldX, y+rowStep, 716, []string{"PocketBase 서버", "PC 직접 호출", "사용 안 함"}, max(0, slices.Index(modes, s.FlowMode)))
@@ -249,9 +259,10 @@ func (p *page) preferences() {
 	project := field(y+2*rowStep, "기본 프로젝트", s.FlowDefaultProject).cue("게시 대상 프로젝트 · 항목별로 변경할 수 있습니다")
 	var flowURL *control
 	p.when(direct, func() {
+		// The address may get an inline validation caption.
 		flowURL = field(y+3*rowStep, "Flow 기본 URL", s.FlowBaseURL).cue("보안 연결 주소 (https://)")
-		p.label(labelX, y+4*rowStep, 124, "Flow API 키")
-		keys = append(keys, p.secretField(y+4*rowStep, platform.FlowToken))
+		p.label(labelX, y+3*rowStep+validationStep, 124, "Flow API 키")
+		keys = append(keys, p.secretField(y+3*rowStep+validationStep, platform.FlowToken))
 	})
 	refresh := p.refresh
 	p.refresh = func() {
@@ -320,7 +331,6 @@ func (p *page) preferences() {
 	p.form = func() settingsForm {
 		f := settingsForm{
 			StartWithWindows: startup.checked(), CloseToTray: closeTray.checked(),
-			TrayIcon: tray.checked(), MinimizeToTray: minimize.checked(),
 			PersonalTemplatePath: personal.value(), CompanyTemplatePath: company.value(),
 			AuthorName: author.value(), HireDate: hire.value(),
 			SyncEnabled: syncAuto.checked(), AutoUploadS3: archive.checked(),
@@ -347,6 +357,7 @@ func (p *page) preferences() {
 		"AuthorName": author, "HireDate": hire,
 		"S3Bucket": bucket, "PocketBaseURL": server, "PocketBaseEmail": email,
 		"PersonalTemplatePath": personal, "CompanyTemplatePath": company,
+		"FlowBaseURL": flowURL,
 	}
 
 	// Sticky action bar: status chip and save time on the left, 취소 and 저장
@@ -420,8 +431,9 @@ func (p *page) preferences() {
 		// fail reports a refused save without a message box: the chip turns
 		// red, the toast explains, and the offending input, if any, is shown,
 		// focused and outlined with an inline caption. A failed save never
-		// looks like a success.
-		fail := func(err error, c *control, field string) bool {
+		// looks like a success. A value in the wrong format is an amber
+		// toast; a blocked save is a red one that stays.
+		refuse := func(err error, c *control, field string, format bool) bool {
 			if c != nil {
 				if g := settingsFieldGroup(field); g > 0 && g != p.active {
 					p.selectGroup(g - 1)
@@ -433,9 +445,14 @@ func (p *page) preferences() {
 			}
 			chipDirty = false
 			p.setChip(p.notice, saveFailedChip, toneError)
-			p.warn(err)
+			if format {
+				p.caution(err)
+			} else {
+				p.warn(err)
+			}
 			return false
 		}
+		fail := func(err error, c *control, field string) bool { return refuse(err, c, field, false) }
 		// saveForm reports whether the settings were saved.
 		p.saveForm = func() bool {
 			for _, c := range p.controls {
@@ -447,9 +464,11 @@ func (p *page) preferences() {
 			if run := p.activeUpdate; run != nil && run.install {
 				return fail(ko(settingsSaveUpdating), nil, "")
 			}
+			// A shorthand date such as 20241012 is shown and saved as 2024-10-12.
+			hire.committed()
 			form := p.form()
 			if bad := validateSettings(form); bad != nil {
-				return fail(ko(bad.Msg), inputs[bad.Field], bad.Field)
+				return refuse(ko(bad.Msg), inputs[bad.Field], bad.Field, true)
 			}
 			next := p.settings
 			next.SyncEnabled = form.SyncEnabled
@@ -467,13 +486,13 @@ func (p *page) preferences() {
 				}
 				return fail(ko("서버 주소나 이메일을 변경하려면 먼저 로그아웃해 주세요."), inputs[field], field)
 			}
-			next.MinimizeToTray = form.MinimizeToTray
+			// The tray icon is always shown and minimizing hides to it.
+			next.TrayIcon, next.MinimizeToTray = true, true
 			next.CloseToTray = form.CloseToTray
-			next.TrayIcon = form.TrayIcon
 			next.PersonalTemplatePath = form.PersonalTemplatePath
 			next.CompanyTemplatePath = form.CompanyTemplatePath
 			next.AuthorName = form.AuthorName
-			next.HireDate = form.HireDate
+			next.HireDate = normalizeHireDate(form.HireDate)
 			// Copy the selected templates into the data folder before any other
 			// side effect, so an unreadable file aborts the save cleanly. A
 			// missing optional personal template may be dropped instead.
@@ -517,15 +536,6 @@ func (p *page) preferences() {
 			if !p.Isolated && form.StartWithWindows != next.StartWithWindows {
 				if err := next.ApplyStartup(platform.Startup{}, form.StartWithWindows); err != nil {
 					return fail(step("Windows 시작 설정을 바꾸지 못했습니다.", err), nil, "")
-				}
-			}
-			if next.TrayIcon != p.trayAdded {
-				op := uintptr(deleteIcon)
-				if next.TrayIcon {
-					op = addIcon
-				}
-				if err := p.tray(op); err != nil {
-					return fail(err, nil, "")
 				}
 			}
 			if err := p.store.UpdateSettings(func(current *domain.AppSettings) {

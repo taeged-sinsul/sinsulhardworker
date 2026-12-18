@@ -157,7 +157,7 @@ func TestSettingsSaveUploadsManagedTemplates(t *testing.T) {
 	dataDir := filepath.Join(dir, "data")
 	server := domain.NormalizePocketBaseURL("https://example.test")
 	settings.CompanyTemplatePath = ""
-	settings.PocketBaseURL, settings.SyncEnabled, settings.TrayIcon = server, false, false
+	settings.PocketBaseURL, settings.SyncEnabled = server, false
 	check(t, store.SaveSettings(settings))
 	check(t, store.BindAccount(server, "user@example.test", "account"))
 	creds := platform.Credentials{Store: store}
@@ -243,6 +243,10 @@ func TestSettingsSaveUploadsManagedTemplates(t *testing.T) {
 		}
 		if got := edit(i).value(); got != path {
 			t.Fatal("form not refreshed in place", got)
+		}
+		// The input shows the short label of the managed copy.
+		if shown, _ := edit(i).GetWindowText(); shown != templateLabel(dataDir, path) || !strings.HasPrefix(shown, templateStoredKO+" · ") {
+			t.Fatal("managed template label", shown)
 		}
 	}
 	if remote.count() != 2 || remote.uploads[0].Name != syncengine.PersonalTemplate+".md" || remote.uploads[1].Name != syncengine.CompanyTemplate+".xlsx" {

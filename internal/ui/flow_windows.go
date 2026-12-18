@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/windows"
 	"sinsulhardworker/internal/connector/flow"
 	"sinsulhardworker/internal/domain"
+	"sinsulhardworker/internal/inputfmt"
 	"sinsulhardworker/internal/report/markdown"
 )
 
@@ -300,21 +301,38 @@ func (v *flowView) addToJournal(e flow.CalendarEvent) {
 	v.success(flowJournalAdded)
 }
 
+// flowEventInput validates a new event. Dates and times may be shorthand,
+// such as 2026.6.1 or 930. Errors name the field to mark: calendar, title,
+// date, start or end.
 func flowEventInput(calendar, title, date, start, end, memo string, allDay bool) (flow.CreateEventRequest, error) {
-	if calendar == "" || title == "" {
-		return flow.CreateEventRequest{}, ko("캘린더를 선택하고 제목을 입력해 주세요.")
+	title = strings.TrimSpace(title)
+	switch {
+	case calendar == "":
+		return flow.CreateEventRequest{}, invalidField("calendar", eventCalendarMissing)
+	case title == "":
+		return flow.CreateEventRequest{}, invalidField("title", eventTitleMissing)
+	}
+	day, ok := inputfmt.NormalizeDate(date)
+	if !ok {
+		return flow.CreateEventRequest{}, invalidField("date", eventDateInvalid)
 	}
 	if allDay {
 		start, end = "00:00", "23:59"
 	}
+	if start, ok = inputfmt.NormalizeTime(start); !ok {
+		return flow.CreateEventRequest{}, invalidField("start", eventTimeInvalid)
+	}
+	if end, ok = inputfmt.NormalizeTime(end); !ok {
+		return flow.CreateEventRequest{}, invalidField("end", eventTimeInvalid)
+	}
 	const layout = "2006-01-02 15:04"
-	from, err := time.ParseInLocation(layout, date+" "+start, flowZone)
-	to, endErr := time.ParseInLocation(layout, date+" "+end, flowZone)
-	if err != nil || endErr != nil || from.Format(layout) != date+" "+start || to.Format(layout) != date+" "+end {
-		return flow.CreateEventRequest{}, ko("날짜는 YYYY-MM-DD, 시간은 HH:MM 형식으로 입력해 주세요.")
+	from, err := time.ParseInLocation(layout, day+" "+start, flowZone)
+	to, endErr := time.ParseInLocation(layout, day+" "+end, flowZone)
+	if err != nil || endErr != nil {
+		return flow.CreateEventRequest{}, invalidField("date", eventDateInvalid)
 	}
 	if !to.After(from) {
-		return flow.CreateEventRequest{}, ko("종료 시간은 시작 시간보다 늦어야 합니다.")
+		return flow.CreateEventRequest{}, invalidField("end", eventEndBeforeStart)
 	}
 	if allDay {
 		to = to.Add(59 * time.Second)
@@ -442,27 +460,34 @@ func (v *flowView) calendar() func(bool) {
 			v.label(750, 172, 72, "캘린더")
 			combo = v.combo(826, 172, 294, nil, -1)
 			v.label(750, 218, 72, "제목")
-			title = v.edit(826, 218, 294, fieldH, "")
+			title = v.edit(826, 218, 294, fieldH, "").cue(cueEventTitle)
 			v.label(750, 264, 72, "날짜")
-			date = v.edit(826, 264, 154, fieldH, now.Format(time.DateOnly)).cue("YYYY-MM-DD")
+			date = v.dateEdit(826, 264, 154, now.Format(time.DateOnly))
 			all := v.check(992, 267, 110, "종일", false)
 			v.label(750, 310, 72, "시작")
-			start := v.edit(826, 310, 102, fieldH, "09:00")
-			v.label(946, 310, 60, "종료")
-			end := v.edit(1010, 310, 110, fieldH, "10:00")
+			start := v.timeEdit(826, 310, 96, "09:00")
+			v.label(942, 310, 60, "종료")
+			end := v.timeEdit(1006, 310, 96, "10:00")
+			// A later start moves an end that would no longer follow it.
+			start.change = func() {
+				if next, ok := autoEndTime(start.text(), end.text()); ok {
+					end.set(next)
+				}
+			}
 			all.click = func() { start.EnableWindow(!all.checked()); end.EnableWindow(!all.checked()) }
 			v.label(750, 356, 72, "메모")
-			memo = v.edit(826, 356, 294, 200, "")
+			memo = v.edit(826, 356, 294, 200, "").cue(cueMemo)
 			v.right(func() {
 				v.ghost(920, 600, 84, "취소", func() { setCreating(false) })
-				v.action(1012, 600, 108, "일정 등록", true, func() {
+				register := v.action(1012, 600, 108, "일정 등록", true, func() {
 					id := ""
 					if i := combo.index(); i >= 0 && i < len(calendars) {
 						id = calendars[i].CalendarSrno
 					}
-					in, err := flowEventInput(id, title.value(), date.value(), start.value(), end.value(), memo.value(), all.checked())
+					day, from, to := date.committed(), start.committed(), end.committed()
+					in, err := flowEventInput(id, title.value(), day, from, to, memo.value(), all.checked())
 					if err != nil {
-						v.warn(err)
+						v.reject(err, map[string]*control{"calendar": combo, "title": title, "date": date, "start": start, "end": end})
 						return
 					}
 					v.run("일정 등록 중…", func(ctx context.Context) (string, error) {
@@ -480,6 +505,7 @@ func (v *flowView) calendar() func(bool) {
 						v.pending = true
 					}, nil)
 				}, nil)
+				submitWith(register, title, date, start, end)
 			})
 		})
 	})
@@ -826,9 +852,9 @@ func (v *flowView) projectsPage() func(bool) {
 		v.line(597, 222, 538)
 		v.title(612, 236, 200, "새 게시글")
 		v.label(612, 272, 60, "제목")
-		title = v.edit(674, 272, 446, fieldH, "")
+		title = v.edit(674, 272, 446, fieldH, "").cue(cuePostTitle)
 		v.label(612, 318, 60, "내용")
-		body = v.edit(674, 318, 446, 264, "")
+		body = v.edit(674, 318, 446, 264, "").cue(cuePostBody)
 		v.right(func() {
 			v.action(1020, 600, 100, "게시", true, func() {
 				in := flow.PublishRequest{ProjectRef: current.ProjectID, Title: title.value(), Body: body.value(), IdempotencyKey: rand.Text()}

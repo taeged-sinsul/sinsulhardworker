@@ -45,6 +45,41 @@ func TestFlowNavigationAndDates(t *testing.T) {
 	}
 }
 
+// New events accept shorthand dates and times, and each error names the
+// field to mark.
+func TestFlowEventShorthand(t *testing.T) {
+	want, err := flowEventInput("7", "회의", "2026-06-01", "09:30", "10:00", "", false)
+	check(t, err)
+	for _, in := range [][3]string{
+		{"20260601", "930", "1000"},
+		{"2026.6.1", "9:30", "10"},
+		{"2026년 6월 1일", "9시 30분", "10시"},
+		{"２０２６-０６-０１", "０９３０", "10:00"},
+	} {
+		got, err := flowEventInput("7", " 회의 ", in[0], in[1], in[2], "", false)
+		if err != nil || !got.StartAt.Equal(want.StartAt) || !got.EndAt.Equal(want.EndAt) || got.Title != "회의" || got.IdempotencyKey != want.IdempotencyKey {
+			t.Errorf("%v: %+v %v", in, got, err)
+		}
+	}
+	for _, tc := range []struct{ calendar, title, date, start, end, field, msg string }{
+		{"", "회의", "2026-06-01", "09:00", "10:00", "calendar", eventCalendarMissing},
+		{"7", " ", "2026-06-01", "09:00", "10:00", "title", eventTitleMissing},
+		{"7", "회의", "2026-06-31", "09:00", "10:00", "date", eventDateInvalid},
+		{"7", "회의", "2026-06-01", "9시 반", "10:00", "start", eventTimeInvalid},
+		{"7", "회의", "2026-06-01", "09:00", "24:00", "end", eventTimeInvalid},
+		{"7", "회의", "2026-06-01", "10:00", "0930", "end", eventEndBeforeStart},
+	} {
+		_, err := flowEventInput(tc.calendar, tc.title, tc.date, tc.start, tc.end, "", false)
+		if errField(err) != tc.field || err.Error() != tc.msg {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+	// An all-day event ignores the time inputs.
+	if _, err := flowEventInput("7", "휴가", "20260601", "아무거나", "", "", true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFlowEventIdempotencyKey(t *testing.T) {
 	a, err := flowEventInput("7", "회의", "2026-06-01", "09:00", "10:00", "메모", false)
 	check(t, err)
@@ -316,6 +351,23 @@ func TestDesktopFlowActions(t *testing.T) {
 	title := edit(0)
 	if edit(1).text() != "2026-06-01" {
 		t.Fatal("date not prefilled", edit(1).text())
+	}
+	// Date and time inputs format and submit on Enter.
+	start, end := edit(2), edit(3)
+	if edit(1).format == nil || start.format == nil || end.format == nil || title.submit == nil || end.submit == nil {
+		t.Fatal("event inputs not wired")
+	}
+	// A later start moves the end one hour after it; the hook runs on EN_CHANGE.
+	start.set("11:30")
+	start.change()
+	if end.text() != "12:30" {
+		t.Fatal("end not moved", end.text())
+	}
+	start.set("0900")
+	end.set("10")
+	// A missing title is reported on the title, without a request.
+	if a.shortcut(&win.MSG{HWnd: end.HWND, Msg: co.WM_KEYDOWN, WParam: win.WPARAM(co.VK_RETURN)}); a.status != eventTitleMissing || !title.invalid || created.Load() != 0 {
+		t.Fatal("missing title", a.status)
 	}
 	title.set("등록")
 	click("일정 등록")

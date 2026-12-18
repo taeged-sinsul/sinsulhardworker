@@ -268,7 +268,7 @@ const keyPushFailed = "로컬에 저장되었으나 서버 키 동기화에 실�
 
 func (p *page) syncPreferences(personal, company *control) (server, email, auto, bucket, archive *control) {
 	// 계정: connection pill, server, email, password and account actions.
-	p.card(248, 116, 888, 238)
+	p.card(248, 116, 888, 258)
 	p.title(268, 130, 300, "PocketBase 계정")
 	p.pillArt(668, 129, 448, true, func() string {
 		switch {
@@ -286,13 +286,13 @@ func (p *page) syncPreferences(personal, company *control) (server, email, auto,
 		return toneNone
 	})
 	p.label(labelX, 162, 124, "서버 주소")
-	server = p.edit(fieldX, 162, 716, fieldH, p.settings.PocketBaseURL)
+	server = p.edit(fieldX, 162, 716, fieldH, p.settings.PocketBaseURL).cue(domain.DefaultPocketBaseURL)
 	p.label(labelX, 162+validationStep, 124, "이메일")
-	email = p.edit(fieldX, 162+validationStep, 716, fieldH, p.settings.PocketBaseEmail)
+	email = p.edit(fieldX, 162+validationStep, 716, fieldH, p.settings.PocketBaseEmail).cue(cueEmail)
 	p.label(labelX, 162+2*validationStep, 124, "비밀번호")
 	password := p.edit(fieldX, 162+2*validationStep, 716, fieldH, "", co.ES_PASSWORD).cue("로그인할 때만 사용합니다")
 	// Secondary: the footer 저장 is the page's only primary action.
-	login := p.button(fieldX, 308, 152, "로그인 및 동기화", false, func() {
+	login := p.button(fieldX, 324, 152, "로그인 및 동기화", false, func() {
 		url, user, secret := server.value(), email.value(), password.text()
 		if url == "" || user == "" || secret == "" {
 			p.warn(ko("서버 주소, 이메일, 비밀번호를 모두 입력해 주세요."))
@@ -309,7 +309,7 @@ func (p *page) syncPreferences(personal, company *control) (server, email, auto,
 			return err
 		})
 	})
-	health := p.button(fieldX+160, 308, 108, "연결 확인", false, func() {
+	health := p.button(fieldX+160, 324, 108, "연결 확인", false, func() {
 		url := server.value()
 		if url == "" {
 			p.warn(ko("서버 주소를 입력해 주세요."))
@@ -317,38 +317,40 @@ func (p *page) syncPreferences(personal, company *control) (server, email, auto,
 		}
 		p.syncAction("서버 연결 확인 중…", "서버에 연결할 수 있습니다.", false, func(ctx context.Context) error { return p.Remote.Health(ctx, url) })
 	})
+	// Enter in the email or password field logs in.
+	submitWith(login, email, password)
 	var logout *control
 	p.right(func() {
-		logout = p.danger(1012, 308, 104, "로그아웃", func() {
+		logout = p.danger(1012, 324, 104, "로그아웃", func() {
 			password.set("")
 			p.syncAction("로그아웃 중…", "로그아웃했습니다.", false, func(context.Context) error { return p.Engine.Logout() })
 		})
 	})
 
 	// 동기화 및 백업: what runs in the background, live stats and manual actions.
-	p.card(248, 370, 888, 220)
-	p.cardHead(248, 370, 888, "동기화 및 백업", "자동 동기화 · 수동 백업 · 복구", syncScopeTip)
+	p.card(248, 390, 888, 220)
+	p.cardHead(248, 390, 888, "동기화 및 백업", "자동 동기화 · 수동 백업 · 복구", syncScopeTip)
 	p.left(func() {
-		auto = p.check(268, 412, 400, "업무 기록 백그라운드 자동 동기화", p.settings.SyncEnabled)
-		p.label(268, 448, 80, "S3 버킷")
-		bucket = p.edit(350, 448, 206, fieldH, p.settings.S3Bucket)
-		archive = p.check(268, 500, 400, "일지 저장 시 S3 버킷 자동 업로드", p.settings.AutoUploadS3)
+		auto = p.check(268, 432, 400, "업무 기록 백그라운드 자동 동기화", p.settings.SyncEnabled)
+		p.label(268, 468, 80, "S3 버킷")
+		bucket = p.edit(350, 468, 206, fieldH, p.settings.S3Bucket).cue(cueBucket)
+		archive = p.check(268, 520, 400, "일지 저장 시 S3 버킷 자동 업로드", p.settings.AutoUploadS3)
 		for i, label := range []string{"마지막 동기화", "대기 변경", "상태"} {
-			p.text(700, 412+i*28, 104, 26, label, fontCaption, muted)
+			p.text(700, 432+i*28, 104, 26, label, fontCaption, muted)
 		}
 	})
-	p.dynamic(812, 412, 304, 26, fontBody, labelInk, 0, func() string { return syncTime(p.syncStatus.LastSyncAt, "2006.01.02 15:04") })
-	p.dynamic(812, 440, 304, 26, fontBody, labelInk, 0, func() string { return fmt.Sprintf("%d건", p.syncStatus.PendingCount) })
-	p.dynamic(812, 468, 304, 26, fontBody, labelInk, 0, func() string {
+	p.dynamic(812, 432, 304, 26, fontBody, labelInk, 0, func() string { return syncTime(p.syncStatus.LastSyncAt, "2006.01.02 15:04") })
+	p.dynamic(812, 460, 304, 26, fontBody, labelInk, 0, func() string { return fmt.Sprintf("%d건", p.syncStatus.PendingCount) })
+	p.dynamic(812, 488, 304, 26, fontBody, labelInk, 0, func() string {
 		if p.syncStatus.LastError == syncengine.ErrPayloadTooLarge.Error() {
 			return p.syncLabel() + " · " + FriendlyErrorKO("", syncengine.ErrPayloadTooLarge)
 		}
 		return p.syncLabel()
 	})
-	now := p.button(268, 536, 116, "지금 동기화", false, func() {
+	now := p.button(268, 556, 116, "지금 동기화", false, func() {
 		p.syncAction("동기화 중…", "동기화를 완료했습니다.", true, func(ctx context.Context) error { _, err := p.Engine.SyncNow(ctx); return err })
 	})
-	upload := p.button(392, 536, 128, "템플릿 업로드", false, func() {
+	upload := p.button(392, 556, 128, "템플릿 업로드", false, func() {
 		md, xlsx := personal.value(), company.value()
 		if md == "" && xlsx == "" {
 			p.warn(ko("업로드할 템플릿을 먼저 선택해 주세요."))
@@ -356,14 +358,14 @@ func (p *page) syncPreferences(personal, company *control) (server, email, auto,
 		}
 		p.syncAction("템플릿 업로드 중…", "템플릿을 서버에 반영했습니다.", false, func(ctx context.Context) error { return p.Engine.UploadLocalTemplates(ctx, md, xlsx) })
 	})
-	backup := p.button(528, 536, 136, "DB 백업 업로드", false, func() {
+	backup := p.button(528, 556, 136, "DB 백업 업로드", false, func() {
 		p.syncAction("백업 업로드 중…", "백업을 서버에 저장했습니다.", false, func(ctx context.Context) error {
 			return p.Engine.UploadDBBackup(ctx, domain.PathsFor(p.DataDir).BackupsDir())
 		})
 	})
 	var restore *control
 	p.right(func() {
-		restore = p.danger(932, 536, 184, "서버에서 전체 복구", func() {
+		restore = p.danger(932, 556, 184, "서버에서 전체 복구", func() {
 			if !p.confirm("이 PC의 업무 기록을 서버 데이터로 교체합니다. 동기화하지 않은 변경 내용은 사라집니다. 전체 복구를 진행할까요?") || !p.flush() {
 				return
 			}

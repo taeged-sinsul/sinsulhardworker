@@ -13,6 +13,7 @@ import (
 	"github.com/rodrigocfd/windigo/co"
 	"sinsulhardworker/internal/ai"
 	"sinsulhardworker/internal/domain"
+	"sinsulhardworker/internal/inputfmt"
 	platform "sinsulhardworker/internal/platform/windows"
 	"sinsulhardworker/internal/report/dual"
 	"sinsulhardworker/internal/report/markdown"
@@ -53,9 +54,13 @@ type draftResult struct {
 func generateDraft(ctx context.Context, store *sqlite.Store, paths domain.PortablePaths, s domain.AppSettings, day time.Time) (*draftResult, error) {
 	in := dual.Input{Date: day, Author: s.AuthorName, DayCountMode: markdown.DayCountMode(s.DayCountMode), ColumnDMode: s.CompanyTodayColDMode}
 	var err error
-	if s.HireDate != "" {
-		in.HireDate, err = time.Parse(time.DateOnly, s.HireDate)
-		if err != nil {
+	// A synced hire date may be shorthand such as 2024.3.2.
+	if hire := strings.TrimSpace(s.HireDate); hire != "" {
+		day, ok := inputfmt.NormalizeDate(hire)
+		if ok {
+			in.HireDate, err = time.Parse(time.DateOnly, day)
+		}
+		if !ok || err != nil {
 			return nil, ko("입사일은 YYYY-MM-DD 형식이어야 합니다. 설정에서 확인해 주세요.")
 		}
 	}
@@ -247,17 +252,17 @@ func (p *page) reviewPage() {
 	p.prop(func() {
 		p.text(656, 288, 222, 20, "업무 구분", fontBody, labelInk)
 		p.text(894, 288, 222, 20, "프로젝트", fontBody, labelInk)
-		field := func(x int, key string) *control {
+		field := func(x int, key, cue string) *control {
 			if v := d.Enums[key]; len(v) > 0 {
 				return p.combo(x, 310, 222, append([]string{""}, v...), 0)
 			}
-			return p.edit(x, 310, 222, fieldH, "")
+			return p.edit(x, 310, 222, fieldH, "").cue(cue)
 		}
-		f.category = field(656, ai.EnumCategory)
-		f.project = field(894, ai.EnumProject)
+		f.category = field(656, ai.EnumCategory, cueCategory)
+		f.project = field(894, ai.EnumProject, cueProject)
 		p.text(656, 354, 300, 20, "업무 내용", fontBody, labelInk)
 		p.text(970, 354, 146, 20, "시간대 / 상태", fontBody, labelInk)
-		f.task = p.edit(656, 376, 300, 54, "")
+		f.task = p.edit(656, 376, 300, 54, "").cue(cueTask)
 		vals := d.Enums[ai.EnumColumnD]
 		if len(vals) == 0 {
 			vals = []string{"오전", "오후", "종일"}
@@ -267,7 +272,7 @@ func (p *page) reviewPage() {
 		}
 		f.column = p.combo(970, 376, 146, append([]string{""}, vals...), 0)
 		p.label(656, 440, 40, "비고")
-		f.note = p.edit(700, 440, 416, fieldH, "")
+		f.note = p.edit(700, 440, 416, fieldH, "").cue(cueRowNote)
 	})
 	p.button(656, 484, 104, "+ 행 추가", false, func() {
 		f.commit()
@@ -285,7 +290,7 @@ func (p *page) reviewPage() {
 		}
 	})
 	p.group = 2
-	f.misc = p.edit(656, 162, 460, 354, strings.Join(d.Company.Misc, "\n"))
+	f.misc = p.edit(656, 162, 460, 354, strings.Join(d.Company.Misc, "\n")).cue(cueMisc)
 	// Edits apply as they are typed: no separate apply step.
 	for _, c := range []*control{f.category, f.project, f.column, f.task, f.note, f.misc} {
 		c.change = f.edited

@@ -312,14 +312,14 @@ func (c canvas) pill(r rect, text string, t tone, right bool) int {
 		return 0
 	}
 	s := t.style()
-	w := min(c.measure(fontCaption, text)+30, r.w)
+	w := min(c.measure(fontCaption, text)+dotTextX+10, r.w)
 	x := r.x
 	if right {
 		x = r.x + r.w - w
 	}
 	c.round(x, r.y, w, r.h, r.h/2, s.line, s.fill)
-	c.dot(x+12, r.y+r.h/2, s.ink)
-	c.text(x+20, r.y, w-28, r.h, fontCaption, s.ink, text, 0)
+	c.dot(x+dotX, r.y+r.h/2, s.ink)
+	c.text(x+dotTextX, r.y, w-dotTextX-8, r.h, fontCaption, s.ink, text, 0)
 	return w
 }
 
@@ -474,7 +474,9 @@ func (a *app) paintMain(c canvas, width, height int) {
 			switch {
 			case ctl.kind == ctlEdit && !ctl.bare:
 				border, fill := inputLine, white
-				if ctl.readonly || !enabled(ctl.HWND) {
+				// A display edit, such as a template name, reads as an active
+				// value that the buttons beside it change.
+				if (ctl.readonly && ctl.display == nil) || !enabled(ctl.HWND) {
 					fill = readonlyFill
 				}
 				focused := ctl.HWND == focus && !ctl.readonly
@@ -495,14 +497,14 @@ func (a *app) paintMain(c canvas, width, height int) {
 				}
 				c.round(r.x, r.y, r.w, r.h, 5, border, fill)
 				if ctl.invalid && ctl.invalidText != "" {
-					c.text(r.x+2, r.y+r.h+1, r.w-2, 14, fontMicro, red, ctl.invalidText, 0)
+					c.text(r.x+2, r.y+r.h+4, r.w-2, 14, fontMicro, red, ctl.invalidText, 0)
 				}
 			case ctl.kind == ctlList:
 				c.round(r.x, r.y, r.w, r.h, 0, cardLine, white)
 			case ctl.chip && ctl.text() != "":
 				s := ctl.tone.style()
 				c.round(r.x, r.y, ctl.chipW, r.h, r.h/2, s.line, s.fill)
-				c.dot(r.x+13, r.y+r.h/2, s.ink)
+				c.dot(r.x+dotX, r.y+r.h/2, s.ink)
 				if p.stamp != nil {
 					if v := p.stamp(); v != "" {
 						c.text(r.x+ctl.chipW+12, r.y, 160, r.h, fontCaption, muted, v, 0)
@@ -547,8 +549,8 @@ func (a *app) paintFooter(c canvas, width, height int) {
 	case toneError, toneWarn:
 		fg = t.style().ink
 	}
-	c.dot(20, mid, statusDot)
-	c.text(32, top, max(x-56, 0), footerH, fontMicro, fg, strings.ReplaceAll(status, "\n", " "), 0)
+	c.dot(8+dotX, mid, statusDot)
+	c.text(8+dotTextX, top, max(x-54, 0), footerH, fontMicro, fg, strings.ReplaceAll(status, "\n", " "), 0)
 }
 
 // Alarm popup geometry in DIP.

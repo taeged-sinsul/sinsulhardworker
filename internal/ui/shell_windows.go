@@ -278,17 +278,10 @@ func Run(name, version string, s *sqlite.Store, settings domain.AppSettings, opt
 	if err != nil {
 		return err
 	}
-	// A hidden launch always gets a tray icon, even with the icon turned off,
-	// so the window can be restored. At login Explorer may still be starting:
-	// retry briefly, then show the window instead of staying unreachable.
-	var trayErr error
-	if options.Hidden {
-		trayErr = retry(trayRetries, trayRetryWait, func() error { return a.tray(addIcon) })
-	} else if settings.TrayIcon {
-		if err = a.tray(addIcon); err != nil {
-			return err
-		}
-	}
+	// The tray icon is always shown. At login Explorer may still be starting:
+	// retry briefly. A failure never aborts startup: the window is shown with
+	// a warning, and TaskbarCreated adds the icon once Explorer is ready.
+	trayErr := retry(trayRetries, trayRetryWait, func() error { return a.tray(addIcon) })
 	defer func() {
 		if a.trayAdded {
 			a.tray(deleteIcon)
@@ -450,9 +443,6 @@ func (a *app) open() {
 		a.main.ShowWindow(co.SW_SHOW)
 	}
 	a.main.SetForegroundWindow()
-	if !a.settings.TrayIcon && a.trayAdded {
-		a.warn(a.tray(deleteIcon))
-	}
 	a.reconcile()
 }
 
@@ -548,6 +538,6 @@ func (a *app) invalidateFrame(c *control) {
 	}
 	r := p.locate(c.item)
 	px := a.px
-	rc := win.RECT{Left: px(r.x) - 3, Top: px(r.y) - 3, Right: px(r.x+r.w) + 3, Bottom: px(r.y+r.h+16) + 3}
+	rc := win.RECT{Left: px(r.x) - 3, Top: px(r.y) - 3, Right: px(r.x+r.w) + 3, Bottom: px(r.y+r.h+20) + 3}
 	a.main.InvalidateRect(&rc, false)
 }

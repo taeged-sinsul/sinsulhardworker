@@ -148,6 +148,64 @@ const (
 	leaveDiscardKO  = "저장하지 않고 이동"
 )
 
+// Settings, cue banners and input validation of the work, routine, Flow and
+// settings forms.
+const (
+	trayAlwaysNote   = "트레이 아이콘은 항상 표시되며, 최소화하면 트레이로 이동합니다."
+	templateStoredKO = "앱 폴더에 보관됨"
+	clearLabel       = "지우기"
+	cueDate          = "YYYY-MM-DD"
+	cueTime          = "HH:MM"
+	cueEventTitle    = "일정 제목"
+	cueMemo          = "메모 (선택 사항)"
+	cuePostTitle     = "게시글 제목"
+	cuePostBody      = "게시할 내용을 입력해 주세요"
+	cueEmail         = "로그인 이메일 주소"
+	cueBucket        = "영문 소문자, 숫자, 붙임표 3~63자"
+	cueNewKey        = "새 키 붙여넣기"
+	cueFileName      = "목록에 표시할 이름"
+	cueCategory      = "업무 구분"
+	cueProject       = "프로젝트"
+	cueTask          = "업무 내용"
+	cueRowNote       = "비고 (선택 사항)"
+	cueMisc          = "기타 사항을 입력해 주세요"
+	cueNoMemo        = "메모 없음"
+
+	workTitleMissing     = "업무 제목을 입력해 주세요."
+	workDateInvalid      = "기한은 YYYY-MM-DD 형식으로 입력해 주세요. 예: 2026-03-02"
+	workTimeInvalid      = "알람 시간은 HH:MM 형식으로 입력해 주세요. 예: 09:30"
+	routineNameMissing   = "루틴 이름을 입력해 주세요."
+	routineTimeInvalid   = "알림 시간은 HH:MM 형식으로 입력해 주세요. 예: 09:00"
+	routinePreInvalid    = "사전 알림은 0~1439 사이의 분 단위 숫자로 입력해 주세요."
+	routineNoWeekday     = "요일을 하나 이상 선택해 주세요."
+	eventCalendarMissing = "일정을 등록할 캘린더를 선택해 주세요."
+	eventTitleMissing    = "일정 제목을 입력해 주세요."
+	eventDateInvalid     = "날짜는 YYYY-MM-DD 형식으로 입력해 주세요. 예: 2026-03-02"
+	eventTimeInvalid     = "시간은 HH:MM 형식으로 입력해 주세요. 예: 09:30"
+	eventEndBeforeStart  = "종료 시간은 시작 시간보다 늦어야 합니다."
+	// flowURLInvalid names the product and the address schemes, its only
+	// Latin words.
+	flowURLInvalid = "Flow 기본 URL은 https:// 주소로 입력해 주세요. 이 PC의 로컬 서버만 http:// 주소를 쓸 수 있습니다."
+)
+
+// fieldError is a Korean input error that names the form field to mark.
+type fieldError struct{ field, msg string }
+
+func (e *fieldError) Error() string { return e.msg }
+func (e *fieldError) Unwrap() error { return koError(e.msg) }
+
+// invalidField returns a fieldError for field with a Korean message.
+func invalidField(field, msg string) error { return &fieldError{field, msg} }
+
+// errField returns the form field an input error names, or "".
+func errField(err error) string {
+	var f *fieldError
+	if errors.As(err, &f) {
+		return f.field
+	}
+	return ""
+}
+
 // Files saved by the 연동 · 파일 page stay inside the data folder.
 const (
 	// attachmentsSaved is followed by the <data>/attachments folder path.

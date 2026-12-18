@@ -3,6 +3,7 @@ package sqlite
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -211,6 +212,28 @@ func TestSettingsPullKeepsUpdateRepository(t *testing.T) {
 	}
 	if v, err = b.Settings(); err != nil || v.UpdateRepository != "owner/fork" {
 		t.Fatal(v.UpdateRepository, err)
+	}
+}
+
+func TestAlwaysOnTraySettings(t *testing.T) {
+	s := memoryStore(t)
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO settings(id,data) VALUES(1,'{"TrayIcon":false,"MinimizeToTray":false}')`)
+	check(t, err)
+	v, err := s.Settings()
+	check(t, err)
+	if !v.TrayIcon || !v.MinimizeToTray || v.StartWithWindows || v.CloseToTray {
+		t.Fatalf("legacy settings: %+v", v)
+	}
+
+	v.TrayIcon, v.MinimizeToTray = false, false
+	check(t, s.SaveSettings(v))
+	// Check the stored JSON directly so read-time normalization cannot hide a bad write.
+	var data []byte
+	check(t, s.db.QueryRow("SELECT data FROM settings WHERE id=1").Scan(&data))
+	var stored domain.AppSettings
+	check(t, json.Unmarshal(data, &stored))
+	if !stored.TrayIcon || !stored.MinimizeToTray || stored.StartWithWindows || stored.CloseToTray {
+		t.Fatalf("persisted settings: %s", data)
 	}
 }
 

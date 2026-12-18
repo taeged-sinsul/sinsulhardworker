@@ -3,12 +3,15 @@ package ui
 import (
 	"runtime"
 	"strings"
+	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/rodrigocfd/windigo/co"
 	"github.com/rodrigocfd/windigo/win"
 	"golang.org/x/sys/windows"
 
+	"sinsulhardworker/internal/inputfmt"
 	platform "sinsulhardworker/internal/platform/windows"
 )
 
@@ -30,9 +33,10 @@ const (
 const (
 	cardPad        = 20          // inner padding of a card
 	rowStep        = 46          // distance between form rows
-	validationStep = fieldH + 18 // reserve a caption below validated inputs
+	validationStep = fieldH + 24 // reserve a caption below validated inputs
 	cardGap        = 16          // vertical gap between cards
 	actionBarH     = 56          // sticky action bar above the footer
+	dotX, dotTextX = 12, 22      // status dot centre and its text, from the left edge of a chip, pill or footer
 )
 
 type rect struct{ x, y, w, h int }
@@ -130,12 +134,26 @@ type control struct {
 	chip          bool   // static drawn as a toned pill sized to its text
 	chipW         int    // painted chip width in DIP
 	tip           bool   // registered with the tooltip window
-	submit        func() // Ctrl+Enter inside the control
-	busyFn        func() bool
-	ncols         int                            // list columns
-	columnTone    []int                          // list text color per column; 0 is the default
-	rowTint       func(row int) bool             // list rows painted with a pale accent tint
-	cellInk       func(row, col int) (int, bool) // list cell color (0: default) and bold
+	tipReal       bool   // the tooltip shows real, e.g. a full template path
+	submit        func() // Enter in a single-line edit, Ctrl+Enter in any control
+	// Date and time edits: format rewrites text as it is typed, keeping the
+	// caret; normalize turns a complete entry into its canonical form; sep is
+	// the separator that Backspace and Delete step over.
+	format              func(text string, caret int) (string, int, bool)
+	normalize           func(string) (string, bool)
+	sep                 rune
+	setting, formatting bool // the program is changing the text
+	pasting             bool // validate the whole paste before masking
+	// A display edit shows display(real) and returns real from text, e.g. a
+	// short template label for a full path.
+	display    func(string) string
+	real       string
+	cueText    string // placeholder painted inside an empty multi-line edit
+	busyFn     func() bool
+	ncols      int                            // list columns
+	columnTone []int                          // list text color per column; 0 is the default
+	rowTint    func(row int) bool             // list rows painted with a pale accent tint
+	cellInk    func(row, col int) (int, bool) // list cell color (0: default) and bold
 }
 
 type page struct {
@@ -345,8 +363,9 @@ func (p *page) place(c *control, dpi int) {
 	case c.chip:
 		// The pill frame and dot are painted by the window; the static
 		// holds the text inside it.
-		c.chipW = min(p.textWidth(c.text())+36, r.w)
-		x, y, w, h = x+px(24), y+px(4), px(r.x+c.chipW-12)-px(r.x+24), h-px(8)
+		// Dot centre at 12 DIP and text at 22 DIP, as in pills and the footer.
+		c.chipW = min(p.textWidth(c.text())+dotTextX+12, r.w)
+		x, y, w, h = x+px(dotTextX), y+px(4), px(r.x+c.chipW-12)-px(r.x+dotTextX), h-px(8)
 	}
 	c.MoveWindow(win.POINT{X: x, Y: y}, win.SIZE{Cx: max(w, 1), Cy: max(h, 1)}, true)
 	font := p.font
@@ -629,11 +648,255 @@ func (p *page) notepad(x, y, w, h int, text string) *control {
 	return c
 }
 
+// cue sets the placeholder of an empty edit. Windows shows cue banners in
+// single-line edits only, so multi-line edits paint theirs in cueProc.
 func (c *control) cue(s string) *control {
-	ptr, _ := windows.UTF16PtrFromString(s)
-	send(c.HWND, co.WM(0x1501), 1, uintptr(unsafe.Pointer(ptr))) // EM_SETCUEBANNER
-	runtime.KeepAlive(ptr)
+	switch {
+	case c.kind != ctlEdit:
+	case c.multiline:
+		if c.cueText == s {
+			return c
+		}
+		if s == "" {
+			c.RemoveWindowSubclass(cueProc, 3)
+		} else if c.cueText == "" {
+			c.SetWindowSubclass(cueProc, 3, nil)
+		}
+		c.cueText = s
+		c.InvalidateRect(nil, false)
+	default:
+		ptr, _ := windows.UTF16PtrFromString(s)
+		send(c.HWND, co.WM(0x1501), 1, uintptr(unsafe.Pointer(ptr))) // EM_SETCUEBANNER
+		runtime.KeepAlive(ptr)
+	}
 	return c
+}
+
+// editProc creates one callback per behavior, shared by all edit windows.
+// Detach even when discard has already removed the control from byHandle.
+func editProc(handle func(win.HWND, co.WM, win.WPARAM, win.LPARAM) uintptr) uintptr {
+	var proc uintptr
+	proc = syscall.NewCallback(func(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM, id, ref uintptr) uintptr {
+		if msg == co.WM_NCDESTROY {
+			w.RemoveWindowSubclass(proc, uint32(id))
+			return w.DefSubclassProc(msg, wp, lp)
+		}
+		return handle(w, msg, wp, lp)
+	})
+	return proc
+}
+
+// Paint the background and cue together so an empty edit never flashes
+// between the native background and the placeholder.
+var cueProc = editProc(func(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uintptr {
+	switch msg {
+	case co.WM_SETFOCUS, co.WM_KILLFOCUS, co.WM_SETTEXT:
+		result := w.DefSubclassProc(msg, wp, lp)
+		w.InvalidateRect(nil, false)
+		return result
+	case co.WM_PAINT, co.WM_ERASEBKGND:
+		a := hoverApp
+		if a == nil || a.byHandle[w] == nil {
+			break
+		}
+		c := a.byHandle[w]
+		if c.cueText == "" || win.GetFocus() == w || send(w, co.WM_GETTEXTLENGTH, 0, 0) != 0 {
+			break
+		}
+		if msg == co.WM_ERASEBKGND {
+			return 1
+		}
+		var r win.RECT
+		send(w, co.EM_GETRECT, 0, uintptr(unsafe.Pointer(&r)))
+		a.paint(w, func(cv canvas, _, _ int) {
+			cv.dpi = a.mainDPI()
+			if (c.readonly && !c.bare) || !enabled(w) {
+				client, _ := w.GetClientRect()
+				cv.fillPx(client, readonlyFill)
+			}
+			cv.textPx(r, fontBody, faint, c.cueText, co.DT_WORDBREAK|co.DT_END_ELLIPSIS)
+		})
+		return 0
+	}
+	return w.DefSubclassProc(msg, wp, lp)
+})
+
+// dateEdit is a YYYY-MM-DD input. Digits are formatted as they are typed,
+// and 20261012, 2026.10.12 or 2026년 10월 12일 become 2026-10-12 when the
+// input loses focus, is pasted or is submitted.
+func (p *page) dateEdit(x, y, w int, text string) *control {
+	c := p.edit(x, y, w, fieldH, text).cue(cueDate)
+	c.format, c.normalize, c.sep = inputfmt.FormatDateLive, inputfmt.NormalizeDate, '-'
+	p.mask(c)
+	return c
+}
+
+// timeEdit is an HH:MM input: 0930 becomes 09:30 as it is typed, and 930,
+// 9 or 9시 30분 become 09:30 when the input loses focus, is pasted or is
+// submitted.
+func (p *page) timeEdit(x, y, w int, text string) *control {
+	c := p.edit(x, y, w, fieldH, text).cue(cueTime)
+	c.format, c.normalize, c.sep = inputfmt.FormatTimeLive, inputfmt.NormalizeTime, ':'
+	p.mask(c)
+	return c
+}
+
+func (p *page) mask(c *control) {
+	hoverApp = p.app
+	p.fail(c.SetWindowSubclass(maskProc, 2, nil))
+}
+
+// committed returns the value to submit: the normalized date or time, also
+// shown in the input, or the trimmed text when it is blank or invalid, which
+// validation then reports.
+func (c *control) committed() string {
+	v := c.value()
+	if c.normalize != nil && v != "" {
+		if out, ok := c.normalize(v); ok {
+			if out != c.text() {
+				c.set(out)
+			}
+			return out
+		}
+	}
+	return v
+}
+
+// selection returns the selected UTF-16 range of an edit.
+func (c *control) selection() (int, int) {
+	var start, end uint32
+	send(c.HWND, co.EM_GETSEL, uintptr(unsafe.Pointer(&start)), uintptr(unsafe.Pointer(&end)))
+	return int(start), int(end)
+}
+
+// replace sets the text of an edit and places the caret, as an edit of the
+// user: change handlers run, live formatting does not.
+func (c *control) replace(text string, caret int) {
+	c.set(text)
+	send(c.HWND, co.EM_SETSEL, uintptr(caret), uintptr(caret))
+}
+
+// liveFormat formats a date or time edit after the user changed it.
+func (c *control) liveFormat() {
+	if c.format == nil || c.setting || c.formatting {
+		return
+	}
+	start, _ := c.selection()
+	text := c.text()
+	out, caret, changed := c.format(text, start)
+	if c.pasting {
+		// Don't silently turn an invalid long number into a different,
+		// valid date or time by truncating it in the live formatter.
+		value, ok := c.normalize(text)
+		if !ok {
+			return
+		}
+		if value != out {
+			out, caret, changed = value, len(utf16.Encode([]rune(value))), value != text
+		}
+	}
+	if changed {
+		c.formatting = true
+		c.SetWindowText(out)
+		send(c.HWND, co.EM_SETSEL, uintptr(caret), uintptr(caret))
+		c.formatting = false
+	}
+}
+
+// maskProc keeps date and time edits easy to correct: Backspace after a
+// separator deletes the digit before it, Delete on a separator deletes the
+// digit after it, and a pasted complete date or time is normalized at once.
+var maskProc = editProc(func(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uintptr {
+	var c *control
+	if a := hoverApp; a != nil {
+		c = a.byHandle[w]
+	}
+	if c == nil || c.format == nil {
+		return w.DefSubclassProc(msg, wp, lp)
+	}
+	switch {
+	case msg == co.WM_CHAR && wp == 0x08: // Backspace
+		if start, end := c.selection(); start == end {
+			if digits, at, ok := maskBackspace(c.text(), start, c.sep); ok {
+				out, caret, _ := c.format(digits, at)
+				c.replace(out, caret)
+				return 0
+			}
+		}
+	case msg == co.WM_KEYDOWN && wp == win.WPARAM(co.VK_DELETE):
+		u := utf16.Encode([]rune(inputfmt.NormalizeDigits(c.text())))
+		if start, end := c.selection(); start == end && start+1 < len(u) && rune(u[start]) == c.sep && u[start+1] >= '0' && u[start+1] <= '9' {
+			send(w, co.EM_SETSEL, uintptr(start+1), uintptr(start+1))
+		}
+	case msg == co.WM_PASTE || (msg == co.WM_CHAR && wp == 0x16): // Paste or Ctrl+V
+		// The native edit sends EN_CHANGE synchronously on a successful paste.
+		wasPasting := c.pasting
+		c.pasting = true
+		result := w.DefSubclassProc(msg, wp, lp)
+		c.pasting = wasPasting
+		return result
+	}
+	return w.DefSubclassProc(msg, wp, lp)
+})
+
+// submitWith makes Enter in each input run the action of button b while it
+// is enabled.
+func submitWith(b *control, inputs ...*control) {
+	for _, c := range inputs {
+		c.submit = func() {
+			if enabled(b.HWND) && b.click != nil {
+				b.click()
+			}
+		}
+	}
+}
+
+// reject reports an input error of a form: an amber toast, and for an error
+// naming one of inputs, a red frame and the focus on that input.
+func (p *page) reject(err error, inputs map[string]*control) {
+	if c := inputs[errField(err)]; c != nil && c.HWND != 0 {
+		if c.kind == ctlEdit {
+			c.invalid = true
+			p.invalidateFrame(c)
+		}
+		c.SetFocus()
+	}
+	p.caution(err)
+}
+
+// displayEdit is a read-only input that shows label(value) and returns the
+// value, which a tooltip shows in full. Templates show a short name this way.
+func (p *page) displayEdit(x, y, w int, value string, label func(string) string) *control {
+	hoverApp = p.app
+	c := p.edit(x, y, w, fieldH, "", co.ES_READONLY)
+	c.display = label
+	// Not a tab stop: the buttons beside it change the value.
+	if style, err := c.Style(); err == nil {
+		_, _ = c.SetWindowLongPtr(co.GWLP_STYLE, uintptr(style&^co.WS_TABSTOP))
+	}
+	if tt := p.tooltipWindow(); tt != 0 {
+		text, _ := windows.UTF16PtrFromString(value)
+		ti := toolInfo{flags: ttfIdIsHwnd | ttfSubclass, hwnd: p.main, id: uintptr(c.HWND), instance: p.instance, text: text}
+		ti.size = uint32(unsafe.Sizeof(ti))
+		c.tip = send(tt, ttmAddTool, 0, uintptr(unsafe.Pointer(&ti))) != 0
+		c.tipReal = c.tip
+		runtime.KeepAlive(text)
+	}
+	c.set(value)
+	return c
+}
+
+// updateTip shows the current real value in the tooltip of a display edit.
+func (c *control) updateTip() {
+	a := hoverApp
+	if !c.tipReal || a == nil || a.tooltip == 0 {
+		return
+	}
+	text, _ := windows.UTF16PtrFromString(c.real)
+	ti := toolInfo{hwnd: a.main, id: uintptr(c.HWND), instance: a.instance, text: text}
+	ti.size = uint32(unsafe.Sizeof(ti))
+	send(a.tooltip, ttmUpdateTipText, 0, uintptr(unsafe.Pointer(&ti)))
+	runtime.KeepAlive(text)
 }
 
 func (p *page) combo(x, y, w int, values []string, index int) *control {
@@ -661,12 +924,25 @@ func (c *control) setChecked(v bool) {
 	send(c.HWND, co.BM_SETCHECK, check, 0)
 }
 func (c *control) text() string {
+	if c.display != nil {
+		return c.real
+	}
 	v, _ := c.GetWindowText()
 	return strings.ReplaceAll(v, "\r\n", "\n")
 }
 func (c *control) value() string { return strings.TrimSpace(c.text()) }
+
+// set changes the text as the program, not the user: change handlers run,
+// live date and time formatting does not.
 func (c *control) set(v string) {
+	if c.display != nil {
+		c.real = v
+		v = c.display(v)
+		c.updateTip()
+	}
+	c.setting = true
 	c.SetWindowText(strings.ReplaceAll(strings.ReplaceAll(v, "\r\n", "\n"), "\n", "\r\n"))
+	c.setting = false
 	if c.kind < ctlEdit {
 		c.InvalidateRect(nil, false)
 	}
@@ -693,16 +969,27 @@ func (a *app) dispatch(msg *win.MSG) {
 }
 
 // shortcut handles keyboard shortcuts of the main window and reports whether
-// the key was consumed: Ctrl+A selects all text in an edit, Ctrl+Enter
-// submits an input with a submit action, Ctrl+S saves the settings page and
-// Esc dismisses the active toast.
+// the key was consumed: Enter in a single-line edit and Ctrl+Enter in any
+// input submit it when it has a submit action, Ctrl+A selects all text in an
+// edit, Ctrl+S saves the settings page and Esc dismisses the active toast.
 func (a *app) shortcut(msg *win.MSG) bool {
 	inMain := msg.HWnd == a.main || a.byHandle[msg.HWnd] != nil
 	ctrl, _ := win.GetKeyState(co.VK_CONTROL)
 	switch {
 	case msg.WParam == win.WPARAM(co.VK_RETURN) && ctrl:
 		if c := a.byHandle[msg.HWnd]; c != nil && c.submit != nil {
+			c.committed()
 			c.submit()
+			return true
+		}
+	case msg.WParam == win.WPARAM(co.VK_RETURN):
+		// A single-line edit swallows Enter even without an action, which
+		// would otherwise beep.
+		if c := a.byHandle[msg.HWnd]; c != nil && c.kind == ctlEdit && !c.multiline {
+			if c.submit != nil {
+				c.committed()
+				c.submit()
+			}
 			return true
 		}
 	case msg.WParam == 'A' && ctrl:
@@ -762,6 +1049,7 @@ const (
 	ttmSetMaxTipWidth = co.WM_USER + 24
 	ttmAddTool        = co.WM_USER + 50 // TTM_ADDTOOLW
 	ttmDelTool        = co.WM_USER + 51 // TTM_DELTOOLW
+	ttmUpdateTipText  = co.WM_USER + 57 // TTM_UPDATETIPTEXTW
 	ssNotify          = 0x0100
 )
 

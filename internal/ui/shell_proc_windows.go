@@ -30,7 +30,9 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 	case co.WM_SIZE:
 		if co.SIZE_REQ(wp) == co.SIZE_REQ_MINIMIZED {
 			a.dropToast()
-			if a.settings.MinimizeToTray && a.trayAdded {
+			// Minimizing always sends the window to the tray icon, which is
+			// always shown, unless the icon could not be added.
+			if a.trayAdded {
 				a.hide()
 			}
 		} else {
@@ -96,9 +98,10 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 			}
 			return uintptr(brush)
 		}
-		if c != nil && c.kind == ctlEdit && c.bare && c.readonly {
+		if c != nil && c.kind == ctlEdit && (c.bare || c.display != nil) && c.readonly && enabled(c.HWND) {
 			// A read-only body inside a card, such as event details, reads
-			// as card text rather than a disabled input.
+			// as card text rather than a disabled input, and so does a
+			// display edit such as a template name.
 			dc.SetBkMode(co.BKMODE_OPAQUE)
 			dc.SetBkColor(color(white))
 		} else if c != nil && c.kind == ctlEdit && msg == co.WM_CTLCOLORSTATIC {
@@ -207,12 +210,28 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 			switch {
 			case c.kind == ctlEdit && (code == 0x100 || code == 0x200): // EN_SETFOCUS, EN_KILLFOCUS
 				a.invalidateFrame(c)
+				// A complete date or time takes its canonical form on blur.
+				// An invalid one is only marked when the form is submitted.
+				if code == 0x200 && c.normalize != nil && !c.setting && !c.formatting && !c.pasting {
+					c.committed()
+				}
 			case code == 0 || (code == 5 && c.kind <= ctlTab): // BN_CLICKED, BN_DOUBLECLICKED
 				if c.click != nil {
 					c.click()
 				}
 				edited = c.kind == ctlCheck
 			case code == 1 || code == 0x300: // CBN_SELCHANGE, EN_CHANGE
+				if c.kind == ctlEdit {
+					if c.formatting {
+						break // the live formatter below changed the text
+					}
+					// Any edit clears a failed-validation mark.
+					if c.invalid {
+						c.invalid, c.invalidText = false, ""
+						a.invalidateFrame(c)
+					}
+					c.liveFormat()
+				}
 				if c.multiline {
 					c.syncScroll(a.lineH, a.mainDPI())
 				}
@@ -234,12 +253,15 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 			a.menu()
 		}
 	case a.taskbar:
-		if a.trayAdded {
-			a.trayAdded = false
-			if err := a.tray(addIcon); err != nil {
+		// Explorer (re)started: add the icon again, also after a failed
+		// first attempt at login. A hidden window must stay reachable.
+		a.trayAdded = false
+		// A repeated broadcast may find the icon already registered.
+		if err := a.tray(addIcon); err != nil && a.tray(modifyIcon) != nil {
+			if !w.IsWindowVisible() {
 				a.open()
-				a.warn(err)
 			}
+			a.caution(err)
 		}
 	default:
 		return w.DefWindowProc(msg, wp, lp)

@@ -2,6 +2,8 @@ package ui
 
 import (
 	"errors"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,9 +11,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 
 	"sinsulhardworker/internal/domain"
+	"sinsulhardworker/internal/inputfmt"
 	"sinsulhardworker/internal/report/xlsx"
 	syncengine "sinsulhardworker/internal/sync"
 )
@@ -144,9 +146,49 @@ func inspectedTemplateKO(summary, path, saved string) string {
 	return summary
 }
 
-// settingsForm holds what a settings page shows.
+// templateLabel is what the settings page shows for a template path: a copy
+// kept in <dataDir>/templates by its short content hash, a file picked but
+// not saved yet by its name, and nothing for an empty path, which leaves the
+// cue banner visible. The full path is shown on hover.
+func templateLabel(dataDir, path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	name := filepath.Base(path)
+	if dataDir != "" && samePath(filepath.Dir(path), domain.PathsFor(dataDir).TemplatesDir()) {
+		stem := strings.TrimSuffix(name, filepath.Ext(name))
+		for _, kind := range []string{syncengine.PersonalTemplate, syncengine.CompanyTemplate} {
+			if hash, ok := strings.CutPrefix(stem, kind+"-"); ok && len(hash) >= 8 {
+				return templateStoredKO + " · " + hash[:8]
+			}
+		}
+		return templateStoredKO + " · " + name
+	}
+	return name + templateUnsavedSuffix
+}
+
+// validFlowURL reports whether s is a Flow base address the direct client
+// accepts: https, or http only on this PC.
+func validFlowURL(s string) bool {
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	host := u.Hostname()
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+	}
+	return false
+}
+
+// settingsForm holds what a settings page shows. The tray icon is always
+// shown and minimizing always hides to it, so neither is a form field.
 type settingsForm struct {
-	StartWithWindows, CloseToTray, TrayIcon, MinimizeToTray              bool
+	StartWithWindows, CloseToTray                                        bool
 	PersonalTemplatePath, CompanyTemplatePath                            string
 	AuthorName, HireDate, DayCountMode, CompanyTodayColDMode, AIProvider string
 	SyncEnabled, AutoUploadS3                                            bool
@@ -161,7 +203,6 @@ type settingsForm struct {
 func savedForm(s domain.AppSettings) settingsForm {
 	return settingsForm{
 		StartWithWindows: s.StartWithWindows, CloseToTray: s.CloseToTray,
-		TrayIcon: s.TrayIcon, MinimizeToTray: s.MinimizeToTray,
 		PersonalTemplatePath: s.PersonalTemplatePath, CompanyTemplatePath: s.CompanyTemplatePath,
 		AuthorName: s.AuthorName, HireDate: s.HireDate,
 		DayCountMode: s.DayCountMode, CompanyTodayColDMode: s.CompanyTodayColDMode, AIProvider: s.AIProvider,
@@ -191,6 +232,8 @@ func (f settingsForm) normalized(providers []string) settingsForm {
 	for _, s := range []*string{&f.PersonalTemplatePath, &f.CompanyTemplatePath} {
 		*s = pathKey(*s)
 	}
+	// A hire date typed as 20241012 or 2024.10.12 is the date it names.
+	f.HireDate = normalizeHireDate(f.HireDate)
 	f.DayCountMode = choice(f.DayCountMode, dayCountModes)
 	f.CompanyTodayColDMode = choice(f.CompanyTodayColDMode, columnDModes)
 	f.FlowMode = choice(f.FlowMode, flowModes)
@@ -242,7 +285,7 @@ const (
 // 0 for SecretEdits, which spans the AI and 연동 tabs, and unknown names.
 func settingsFieldGroup(field string) int {
 	switch field {
-	case "StartWithWindows", "CloseToTray", "TrayIcon", "MinimizeToTray":
+	case "StartWithWindows", "CloseToTray":
 		return groupGeneral
 	case "PersonalTemplatePath", "CompanyTemplatePath", "AuthorName", "HireDate", "DayCountMode", "CompanyTodayColDMode":
 		return groupTemplate
@@ -275,17 +318,28 @@ func validateSettings(f settingsForm) *invalidSetting {
 	switch {
 	case strings.ContainsAny(f.AuthorName, "/\\"):
 		return &invalidSetting{"AuthorName", "작성자 이름에는 / 또는 \\ 를 쓸 수 없습니다."}
-	case f.HireDate != "" && !validDate(f.HireDate):
+	case strings.TrimSpace(f.HireDate) != "" && !validHireDate(f.HireDate):
 		return &invalidSetting{"HireDate", "입사일은 YYYY-MM-DD 형식으로 입력해 주세요. 예: 2024-03-02"}
 	case !s3Bucket.MatchString(f.S3Bucket):
 		return &invalidSetting{"S3Bucket", "S3 버킷 이름은 영문 소문자와 숫자, 붙임표로 3~63자 이내로 입력해 주세요. 처음과 끝에는 붙임표를 쓸 수 없습니다."}
+	case f.FlowMode == domain.FlowDirect && strings.TrimSpace(f.FlowBaseURL) != "" && !validFlowURL(f.FlowBaseURL):
+		return &invalidSetting{"FlowBaseURL", flowURLInvalid}
 	}
 	return nil
 }
 
-func validDate(v string) bool {
-	_, err := time.Parse(time.DateOnly, v)
-	return err == nil
+func validHireDate(v string) bool {
+	_, ok := inputfmt.NormalizeDate(v)
+	return ok
+}
+
+// normalizeHireDate returns the YYYY-MM-DD form of a hire date, or the
+// trimmed text when it is blank or not a date.
+func normalizeHireDate(v string) string {
+	if d, ok := inputfmt.NormalizeDate(v); ok {
+		return d
+	}
+	return strings.TrimSpace(v)
 }
 
 // invalidShort is the inline caption under an invalid input.
@@ -301,6 +355,8 @@ func invalidShort(field string) string {
 		return "파일을 찾을 수 없습니다"
 	case "PocketBaseURL", "PocketBaseEmail":
 		return "로그아웃한 뒤 변경할 수 있습니다"
+	case "FlowBaseURL":
+		return "https:// 주소를 입력해 주세요"
 	}
 	return ""
 }

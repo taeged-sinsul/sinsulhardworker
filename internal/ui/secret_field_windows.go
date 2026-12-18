@@ -21,7 +21,7 @@ type secretField struct {
 }
 
 func (p *page) secretField(y int, key string) *secretField {
-	f := &secretField{key: key, input: p.edit(fieldX, y, 398, fieldH, "", co.ES_PASSWORD)}
+	f := &secretField{key: key, input: p.edit(fieldX, y, 398, fieldH, "", co.ES_PASSWORD).cue(cueNewKey)}
 	f.input.secret = f
 	send(f.input.HWND, co.EM_SETPASSWORDCHAR, '●', 0)
 	p.fail(f.input.SetWindowSubclass(secretProc, 1, nil))
@@ -117,11 +117,13 @@ var secretProc = syscall.NewCallback(func(w win.HWND, msg co.WM, wp win.WPARAM, 
 		defer dc.SelectObjectFont(old)
 		size, _ := dc.GetTextExtentPoint32("●")
 		r, _ := w.GetClientRect()
+		cv := canvas{dc: dc, dpi: a.mainDPI(), app: a}
+		// The stored-key dots replace the cue banner of the empty input.
+		cv.fillPx(r, white)
 		r.Left = a.px(8)
 		r.Right -= r.Left
 		if size.Cx > 0 && r.Right > r.Left {
 			n := min(f.length, int((r.Right-r.Left)/size.Cx))
-			cv := canvas{dc: dc, dpi: a.mainDPI(), app: a}
 			cv.textPx(r, fontBody, ink, strings.Repeat("●", n), 0)
 		}
 	}

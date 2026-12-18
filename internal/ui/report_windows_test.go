@@ -423,20 +423,216 @@ func TestReviewSaveFlow(t *testing.T) {
 	}
 }
 
+// Route native edit notifications from the hidden STATIC parent to the app.
+var editCommands = editProc(func(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uintptr {
+	if msg == co.WM_COMMAND && hoverApp != nil && w == hoverApp.main {
+		return hoverApp.mainProc(w, msg, wp, lp)
+	}
+	return w.DefSubclassProc(msg, wp, lp)
+})
+
+func TestMaskedEditNotifications(t *testing.T) {
+	store, settings, dir := setupReport(t)
+	a := headlessApp(t, store, settings, dir, true)
+	p := &page{app: a}
+	a.pages[0] = p
+	check(t, a.main.SetWindowSubclass(editCommands, 1, nil))
+	date := p.dateEdit(300, 150, 140, "")
+	changes := 0
+	date.change = func() { changes++ }
+	for _, r := range "２０２６０３０２" {
+		send(date.HWND, co.WM_CHAR, uintptr(r), 0)
+	}
+	if start, end := date.selection(); date.text() != "2026-03-02" || changes != 8 || start != 10 || end != 10 {
+		t.Fatal(date.text(), changes, start, end)
+	}
+	send(date.HWND, co.EM_SETSEL, 5, 5)
+	send(date.HWND, co.WM_CHAR, 8, 0)
+	if start, _ := date.selection(); date.text() != "2020-30-2" || start != 3 || changes != 9 {
+		t.Fatal("backspace", date.text(), start, changes)
+	}
+	for _, tc := range []struct{ text, want string }{
+		{"2026-03-02", "2026-3-02"}, {"2026-", "2026"}, {"2026-📆", "2026📆"},
+	} {
+		date.replace(tc.text, 4)
+		send(date.HWND, co.WM_KEYDOWN, uintptr(co.VK_DELETE), 0)
+		if date.text() != tc.want {
+			t.Errorf("delete in %q: %q", tc.text, date.text())
+		}
+	}
+	alarm := p.timeEdit(300, 200, 100, "")
+	// Simulate the native insertion during WM_PASTE without touching the clipboard.
+	for _, tc := range []struct{ text, want string }{
+		{"930", "09:30"}, {"９시 ５분", "09:05"}, {"12345", "12345"},
+	} {
+		alarm.pasting = true
+		alarm.SetWindowText(tc.text)
+		alarm.pasting = false
+		if alarm.text() != tc.want {
+			t.Errorf("paste %q: %q", tc.text, alarm.text())
+		}
+	}
+	alarm.set("930")
+	send(a.main, co.WM_COMMAND, 0x200<<16, uintptr(alarm.HWND)) // EN_KILLFOCUS
+	if alarm.text() != "09:30" {
+		t.Fatal("blur", alarm.text())
+	}
+	clicks := 0
+	button := p.button(420, 200, 80, "추가", false, func() { clicks++ })
+	submitWith(button, alarm)
+	button.EnableWindow(false)
+	enter := win.MSG{HWnd: alarm.HWND, Msg: co.WM_KEYDOWN, WParam: win.WPARAM(co.VK_RETURN)}
+	if !a.shortcut(&enter) || clicks != 0 {
+		t.Fatal("disabled submit", clicks)
+	}
+	button.EnableWindow(true)
+	if !a.shortcut(&enter) || clicks != 1 {
+		t.Fatal("enabled submit", clicks)
+	}
+}
+
+// Work and routine forms accept shorthand dates and times, submit on Enter,
+// and point at the one invalid field with its own message.
+func TestShorthandFormSubmission(t *testing.T) {
+	store, settings, dir := setupReport(t)
+	a := headlessApp(t, store, settings, dir, true)
+	edits := func(p *page) []*control {
+		var list []*control
+		for _, c := range p.controls {
+			if p.shown(c.item) && c.kind == ctlEdit {
+				list = append(list, c)
+			}
+		}
+		return list
+	}
+	enter := func(c *control) bool {
+		t.Helper()
+		msg := win.MSG{HWnd: c.HWND, Msg: co.WM_KEYDOWN, WParam: win.WPARAM(co.VK_RETURN)}
+		return a.shortcut(&msg)
+	}
+
+	// 단발성: title, date, alarm, memo, selected memo.
+	a.navigate(2)
+	in := edits(a.pages[2])
+	title, date, alarm := in[0], in[1], in[2]
+	if date.format == nil || alarm.format == nil || title.submit == nil || date.submit == nil || alarm.submit == nil {
+		t.Fatal("date and time inputs not wired")
+	}
+	title.set("출장 보고")
+	date.set("20261012")
+	alarm.set("930")
+	if !enter(alarm) {
+		t.Fatal("Enter not handled")
+	}
+	items, err := store.OneOffs()
+	check(t, err)
+	if len(items) != 1 || items[0].Title != "출장 보고" || !items[0].DueAt.Equal(time.Date(2026, 10, 12, 9, 30, 0, 0, time.Local)) {
+		t.Fatal("shorthand work", items)
+	}
+	if date.text() != "2026-10-12" || title.text() != "" || alarm.text() != "" || a.status != workAdded {
+		t.Fatal("form after add", date.text(), title.text(), a.status)
+	}
+	// A bad time is its own error, marks the alarm field and is amber.
+	title.set("다음 업무")
+	alarm.set("25:00")
+	enter(title)
+	if a.status != workTimeInvalid || a.statusTone != toneWarn || !alarm.invalid || date.invalid || title.invalid {
+		t.Fatal("time error", a.status, alarm.invalid)
+	}
+	alarm.set("")
+	date.set("2026-02-30")
+	enter(date)
+	if a.status != workDateInvalid || !date.invalid {
+		t.Fatal("date error", a.status)
+	}
+	if n, _ := store.OneOffs(); len(n) != 1 {
+		t.Fatal("invalid work added")
+	}
+	// Enter in a single-line edit without an action is swallowed; a
+	// multi-line memo keeps Enter for new lines.
+	if enter(in[3]) {
+		t.Fatal("memo Enter swallowed")
+	}
+
+	// 빠른 추가 on 오늘: a time error never mentions a date.
+	a.navigate(0)
+	in = edits(a.pages[0])
+	quick, quickAlarm := in[1], in[2]
+	quick.set("빠른 업무")
+	quickAlarm.set("9시 75분")
+	enter(quick)
+	if a.status != workTimeInvalid || !quickAlarm.invalid || strings.Contains(a.status, "날짜") {
+		t.Fatal("quick add time error", a.status)
+	}
+	quickAlarm.set("1830")
+	enter(quickAlarm)
+	if quickAlarm.text() != "" || a.status != workAdded {
+		t.Fatal("quick add", a.status)
+	}
+
+	// 루틴: separate errors for each field, then a shorthand time saves.
+	a.navigate(1)
+	p := a.pages[1]
+	in = edits(p)
+	name, at, pre := in[0], in[1], in[2]
+	if at.format == nil || name.submit == nil || pre.submit == nil {
+		t.Fatal("routine inputs not wired")
+	}
+	var kind *control
+	for _, c := range p.controls {
+		if c.kind == ctlCombo {
+			kind = c
+		}
+	}
+	for _, tc := range []struct {
+		name, at, pre string
+		weekly        bool
+		msg           string
+		field         *control
+	}{
+		{"", "09:00", "0", false, routineNameMissing, name},
+		{"주간 보고", "930분", "0", false, routineTimeInvalid, at},
+		{"주간 보고", "09:00", "2000", false, routinePreInvalid, pre},
+		{"주간 보고", "09:00", "0", true, routineNoWeekday, nil},
+	} {
+		name.set(tc.name)
+		at.set(tc.at)
+		pre.set(tc.pre)
+		kind.choose(map[bool]int{false: 0, true: 1}[tc.weekly])
+		enter(name)
+		if a.status != tc.msg || (tc.field != nil && !tc.field.invalid) {
+			t.Fatal("routine error", tc.msg, a.status)
+		}
+		for _, c := range []*control{name, at, pre} {
+			c.invalid = false
+		}
+	}
+	kind.choose(0)
+	name.set("주간 보고")
+	at.set("1830")
+	pre.set("")
+	enter(at)
+	rules, err := store.RoutineRules()
+	check(t, err)
+	if len(rules) != 1 || rules[0].TimeHHMM != "18:30" || rules[0].PreAlertMin != 0 || a.status != routineSaved {
+		t.Fatal("shorthand routine", rules, a.status)
+	}
+}
+
 // Exercise actual child window rectangles without opening a visible desktop.
 func TestPageLayoutOnResize(t *testing.T) {
 	store, settings, dir := setupReport(t)
 	settings.FlowMode = domain.FlowDirect
 	a := headlessApp(t, store, settings, dir, true)
 	a.draft = exportDraft(t, store, settings)
-	for _, tab := range []int{0, settingsTab, flowTab, reviewTab, historyTab} {
+	for _, tab := range []int{0, 1, 2, settingsTab, flowTab, reviewTab, historyTab} {
 		a.navigate(tab)
 		p := a.pages[tab]
 		for _, size := range []win.SIZE{{Cx: refW, Cy: refH}, {Cx: 1000, Cy: 580}, {Cx: 1920, Cy: 1009}} {
 			check(t, a.main.SetWindowPos(0, win.POINT{}, size, co.SWP_NOMOVE|co.SWP_NOZORDER|co.SWP_NOACTIVATE))
 			a.setFont()
 			p.layout()
-			for group := 1; group <= map[int]int{0: 1, settingsTab: 6, flowTab: 1, reviewTab: 2, historyTab: 1}[tab]; group++ {
+			for group := 1; group <= map[int]int{0: 1, 1: 1, 2: 1, settingsTab: 6, flowTab: 1, reviewTab: 2, historyTab: 1}[tab]; group++ {
 				p.show(group)
 				checkControlBounds(t, p)
 			}
@@ -858,7 +1054,7 @@ func TestDesktopReport(t *testing.T) {
 		clear(key)
 	}
 	// Verify the freshly rebuilt tab, including a saved notice in the footer.
-	for _, tc := range []struct{ tab, action string }{{"일반", "트레이 아이콘 표시"}, {"템플릿", "검사"}, {"AI", "지우기"}, {"동기화", "연결 확인"}, {"업데이트", "업데이트 확인"}, {"연동", "지우기"}} {
+	for _, tc := range []struct{ tab, action string }{{"일반", "닫을 때 트레이로 보내기"}, {"템플릿", "검사"}, {"AI", "지우기"}, {"동기화", "연결 확인"}, {"업데이트", "업데이트 확인"}, {"연동", "지우기"}} {
 		click(tc.tab)
 		old := button("저장")
 		click("저장")

@@ -83,8 +83,8 @@ func trayIconExists(w win.HWND) bool {
 	return ok != 0
 }
 
-// TestDesktopSilentLaunches runs login-style launches with the defaults that
-// make them hardest to reach: no tray icon and closing exits.
+// TestDesktopSilentLaunches runs login-style launches with closing set to
+// exit. The tray icon is always shown, even for an ordinary launch.
 func TestDesktopSilentLaunches(t *testing.T) {
 	exe := os.Getenv("SHW_TEST_EXE")
 	if exe == "" {
@@ -94,7 +94,8 @@ func TestDesktopSilentLaunches(t *testing.T) {
 	dir := t.TempDir()
 	store, err := sqlite.Open(filepath.Join(dir, "work.db"))
 	check(t, err)
-	check(t, store.UpdateSettings(func(v *domain.AppSettings) { v.TrayIcon, v.CloseToTray = false, false }))
+	// Legacy tray choices are ignored: the icon is always shown.
+	check(t, store.UpdateSettings(func(v *domain.AppSettings) { v.TrayIcon, v.MinimizeToTray, v.CloseToTray = false, false, false }))
 	check(t, store.Close())
 	cls := fmt.Sprintf("SinsulHardWorker-%.8x", sha256.Sum256([]byte(strings.ToLower(dir))))
 	cmd := exec.Command(exe, "--data-dir", dir, "--tray")
@@ -133,7 +134,7 @@ func TestDesktopSilentLaunches(t *testing.T) {
 		defer cancel()
 		check(t, exec.CommandContext(ctx, exe, append([]string{"--data-dir", dir}, args...)...).Run())
 	}
-	// A hidden launch adds a temporary icon even with the tray icon off.
+	// A hidden launch adds the tray icon.
 	wait("hidden launch has no tray icon", func() bool { return trayIconExists(main) })
 	launch("--tray")
 	launch("--hidden")
@@ -145,8 +146,10 @@ func TestDesktopSilentLaunches(t *testing.T) {
 	}
 	launch()
 	wait("ordinary launch did not restore main", main.IsWindowVisible)
-	// Restored, the temporary icon goes away and closing exits the app.
-	wait("temporary tray icon kept", func() bool { return !trayIconExists(main) })
+	// Restored, the icon stays and closing exits the app.
+	if !trayIconExists(main) {
+		t.Error("tray icon removed on restore")
+	}
 	main.PostMessage(co.WM_CLOSE, 0, 0)
 	waitExit := func(c *exec.Cmd) {
 		t.Helper()
@@ -157,7 +160,7 @@ func TestDesktopSilentLaunches(t *testing.T) {
 	exited = true
 	waitExit(cmd)
 
-	// An ordinary launch shows the main window without a tray icon.
+	// An ordinary launch shows the main window and the tray icon.
 	normal := exec.Command(exe, "--data-dir", dir)
 	check(t, normal.Start())
 	defer normal.Process.Kill() // after a failed check; harmless once exited
@@ -166,9 +169,12 @@ func TestDesktopSilentLaunches(t *testing.T) {
 		main, _ = win.FindWindow(win.ClassNameStr(cls), "")
 		return main != 0 && main.IsWindowVisible()
 	})
-	if trayIconExists(main) {
-		t.Error("ordinary launch added a tray icon")
-	}
+	wait("ordinary launch has no tray icon", func() bool { return trayIconExists(main) })
+	// Minimizing always hides the window to the tray icon.
+	check(t, main.PostMessage(co.WM_SYSCOMMAND, 0xf020, 0)) // SC_MINIMIZE
+	wait("minimize did not hide to the tray", func() bool { return !main.IsWindowVisible() })
+	launch()
+	wait("restore after minimize", main.IsWindowVisible)
 	main.PostMessage(co.WM_CLOSE, 0, 0)
 	waitExit(normal)
 }

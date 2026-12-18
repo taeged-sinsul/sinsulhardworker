@@ -41,6 +41,8 @@ func settings(db reader) (domain.AppSettings, error) {
 	if err = json.Unmarshal([]byte(data), &v); err != nil {
 		return v, err
 	}
+	// Older versions allowed both tray behaviors to be disabled.
+	v.TrayIcon, v.MinimizeToTray = true, true
 	if v.AIProvider == "" {
 		v.AIProvider = "openai"
 	}
@@ -75,6 +77,7 @@ func writeSettings(tx *sql.Tx, v domain.AppSettings) error {
 	v.UpdateRepository = domain.NormalizeUpdateRepository(v.UpdateRepository)
 	// These values are read from sync_state so a stale settings dialog cannot overwrite them.
 	v.DeviceID, v.LastSyncAt, v.LastSyncError = "", "", ""
+	v.TrayIcon, v.MinimizeToTray = true, true
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err

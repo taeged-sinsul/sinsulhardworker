@@ -81,6 +81,37 @@ func TestScreenTextKO(t *testing.T) {
 	}
 }
 
+// Cue banners, captions and input errors of the work, routine, Flow and
+// settings forms. Date and time patterns, product names and address schemes
+// are the only Latin text.
+func TestFormTextKO(t *testing.T) {
+	names := strings.NewReplacer("Flow", "", "URL", "", "https://", "", "http://", "")
+	for _, s := range []string{
+		trayAlwaysNote, templateStoredKO, clearLabel, cueEventTitle, cueMemo, cuePostTitle, cuePostBody,
+		cueEmail, cueBucket, cueNewKey, cueFileName, cueCategory, cueProject, cueTask, cueRowNote, cueMisc, cueNoMemo,
+		workTitleMissing, workDateInvalid, workTimeInvalid, routineNameMissing, routineTimeInvalid, routinePreInvalid,
+		routineNoWeekday, eventCalendarMissing, eventTitleMissing, eventDateInvalid, eventTimeInvalid, eventEndBeforeStart,
+		flowURLInvalid, invalidShort("FlowBaseURL"),
+	} {
+		assertKorean(t, names.Replace(s))
+	}
+	if cueDate != "YYYY-MM-DD" || cueTime != "HH:MM" {
+		t.Fatal("date and time cue banners")
+	}
+	// Separate messages: a time error never mentions a date, and each
+	// routine problem has its own.
+	if strings.Contains(workTimeInvalid, "날짜") || strings.Contains(workTimeInvalid, "YYYY") || strings.Contains(eventTimeInvalid, "YYYY") {
+		t.Fatal("time error mentions a date")
+	}
+	seen := map[string]bool{}
+	for _, s := range []string{routineNameMissing, routineTimeInvalid, routinePreInvalid, routineNoWeekday} {
+		if seen[s] {
+			t.Fatal("shared routine message", s)
+		}
+		seen[s] = true
+	}
+}
+
 func TestUpdaterKO(t *testing.T) {
 	const mb = 1 << 20
 	for _, tc := range []struct {

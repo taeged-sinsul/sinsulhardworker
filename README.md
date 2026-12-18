@@ -27,7 +27,7 @@ $env:CGO_ENABLED = '0'
 go test -count=1 ./...
 go vet ./...
 go generate ./cmd/sinsulhardworker
-go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.3.7" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
+go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.3.8" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
 node --test server/pocketbase/test/*.test.mjs
 ```
 
@@ -37,14 +37,16 @@ On Linux run the same tests and generation with `CGO_ENABLED=0` exported. Set `G
 
 ## Startup and storage
 
-Login startup and close to tray are off by default. A normal launch opens the main window, and closing it exits the app. Turn on 설정 → 일반 → "Windows 시작 시 트레이로 자동 실행", or run `--startup on`, to write `"<path to exe>" --tray` to the current user's Run key; `--startup off` removes it. A login launch always starts silently in the tray, even when the tray icon or close to tray is off. Click the tray icon to restore the window. Right-click and choose 종료 to exit. Settings saved by earlier versions are kept, and an enabled entry from an earlier version gains `--tray` on the next launch unless Windows Startup Apps has disabled it.
+The tray icon and minimize-to-tray behavior are always on, even if you disabled them in an earlier version. A normal launch opens the main window. Minimizing hides it in the tray. Closing exits the app unless you enable "닫을 때 트레이로 보내기" under 설정 → 일반. Click the tray icon to restore the window. Right-click and choose 종료 to exit.
+
+Login startup is off by default. Turn on 설정 → 일반 → "Windows 시작 시 트레이로 자동 실행" or run `--startup on` to write `"<path to exe>" --tray` to the current user's Run key. Run `--startup off` to remove it. A login launch starts silently in the tray. An enabled entry from an earlier version gains `--tray` on the next launch unless Windows Startup Apps has disabled it.
 
 To bring an existing database forward, close the old app and copy its data folder into the portable `data\` folder before the first launch. Back up both folders first. The app upgrades an existing `data\work.db` through schema v4 in place. It never searches AppData for older databases.
 
 - `--data-dir <path>` runs an isolated instance with its own database, with external service calls, startup changes and updates disabled.
 - `--smoke-test` disables PocketBase and uses a temporary database under `data\tmp\` unless you specify `--data-dir`.
 - `--test-alarm` uses a temporary database under `data\tmp\`, starts hidden and schedules an alarm eight seconds later.
-- `--one-off "Task" --received 09:00 --due 15:00` creates work for today. Omit `--received` to use the current local time.
+- `--one-off "Task" --received 09:00 --due 15:00` creates work for today. Both times accept shorthand such as `9`, `930`, `9:5`, `14.30` or `"9시 30분"`. Omit `--received` to use the current local time.
 - `--template input.xlsx --sheet Sheet1 --output daily.xlsx` creates `data\reports\daily.xlsx`. The optional output argument accepts only a single .xlsx filename and defaults to `daily.xlsx`. Existing files are preserved.
 
 ## PocketBase sync

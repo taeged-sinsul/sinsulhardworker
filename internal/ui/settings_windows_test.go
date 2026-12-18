@@ -7,9 +7,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/rodrigocfd/windigo/co"
 	"github.com/rodrigocfd/windigo/win"
+	"golang.org/x/sys/windows"
 )
 
 // Leaving the settings tab with unsaved edits asks to save, discard or stay,
@@ -19,7 +21,7 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 	defer runtime.UnlockOSThread()
 	store, settings, dir := setupReport(t)
 	// Blank values that the form shows as normalized defaults.
-	settings.TrayIcon, settings.UpdateRepository, settings.PocketBaseURL = false, "", ""
+	settings.UpdateRepository, settings.PocketBaseURL = "", ""
 	check(t, store.SaveSettings(settings))
 	settings, err := store.Settings()
 	check(t, err)
@@ -162,6 +164,14 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 	if filepath.Dir(managedCompany) != filepath.Join(a.DataDir, "templates") {
 		t.Fatal("company template not managed", managedCompany)
 	}
+	// The input shows a short label of the managed copy, the full path is
+	// its value, and it is read-only: the buttons beside it change it.
+	if shown, _ := edit(1).GetWindowText(); shown != templateLabel(a.DataDir, managedCompany) || !strings.HasPrefix(shown, templateStoredKO+" · ") {
+		t.Fatal("company template label", shown)
+	}
+	if !edit(1).readonly || edit(1).kind != ctlEdit {
+		t.Fatal("template input is editable")
+	}
 	edit(1).set(filepath.Join(dir, "없는 회사 양식.xlsx"))
 	leave([]co.ID{co.ID_YES})
 	if a.tab != settingsTab || page().active != 2 || a.status != companyTemplateMissing {
@@ -274,8 +284,10 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 	}
 	answers, asked = nil, nil
 	click("저장")
+	// A value in the wrong format is an amber toast; the chip still says
+	// the save failed.
 	if len(asked) != 0 || !edit(3).invalid || edit(3).invalidText == "" || !strings.HasPrefix(a.status, "입사일은 YYYY-MM-DD") ||
-		a.statusTone != toneError || page().notice.text() != saveFailedChip || page().notice.tone != toneError || saved() != "세 번째" {
+		a.statusTone != toneWarn || page().notice.text() != saveFailedChip || page().notice.tone != toneError || saved() != "세 번째" {
 		t.Fatal("inline validation", asked, a.status, page().notice.text())
 	}
 	// Editing the field clears its mark.
@@ -311,5 +323,63 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 	edited(edit(2))
 	if page().hasUnsavedChanges() || subTabs[1].dirty || saveButton.kind != ctlSecondary {
 		t.Fatal("reverted edits still dirty")
+	}
+
+	// 일반 offers only the startup and close choices: the tray icon is
+	// always shown and minimizing always hides to it.
+	p.selectGroup(groupGeneral - 1)
+	var checks []string
+	for _, c := range p.controls {
+		if p.shown(c.item) && c.kind == ctlCheck {
+			checks = append(checks, c.text())
+		}
+	}
+	if len(checks) != 2 || checks[0] != startupLabel || checks[1] != "닫을 때 트레이로 보내기" {
+		t.Fatal("일반 checkboxes", checks)
+	}
+	p.selectGroup(groupTemplate - 1)
+
+	// A shorthand hire date validates as typed, saves as YYYY-MM-DD and is
+	// shown that way after the save.
+	edit(3).set("20240302")
+	click("저장")
+	current, err = store.Settings()
+	check(t, err)
+	if current.HireDate != "2024-03-02" || edit(3).value() != "2024-03-02" || a.status != settingsSaved || page().hasUnsavedChanges() {
+		t.Fatal("shorthand hire date", current.HireDate, edit(3).value(), a.status)
+	}
+	if !current.TrayIcon || !current.MinimizeToTray {
+		t.Fatal("tray settings not kept on", current.TrayIcon, current.MinimizeToTray)
+	}
+
+	// 지우기 empties the optional personal template.
+	check(t, a.main.SetWindowSubclass(editCommands, 1, nil))
+	tooltip := func(c *control) string {
+		buf := make([]uint16, 1024)
+		ti := toolInfo{hwnd: a.main, id: uintptr(c.HWND), text: &buf[0]}
+		ti.size = uint32(unsafe.Sizeof(ti))
+		send(a.tooltip, co.WM_USER+56, uintptr(len(buf)), uintptr(unsafe.Pointer(&ti))) // TTM_GETTEXTW
+		return windows.UTF16ToString(buf)
+	}
+	personalCopy := filepath.Join(dir, "개인 양식.md")
+	check(t, os.WriteFile(personalCopy, []byte("# 개인\n"), 0600))
+	edit(0).set(personalCopy)
+	if !page().hasUnsavedChanges() || page().notice.text() != fmt.Sprintf(settingsDirtyKO, 1) {
+		t.Fatal("personal template not marked dirty", page().notice.text())
+	}
+	if shown, _ := edit(0).GetWindowText(); shown != "개인 양식.md · 저장 전" || edit(0).value() != personalCopy {
+		t.Fatal("picked template label", shown)
+	}
+	if got := tooltip(edit(0)); got != personalCopy {
+		t.Fatal("picked template tooltip", got)
+	}
+	click(clearLabel)
+	if edit(0).value() != "" || tooltip(edit(0)) != "" || page().hasUnsavedChanges() || page().notice.text() != "" {
+		t.Fatal("personal template not cleared", edit(0).value())
+	}
+	for _, c := range page().controls {
+		if page().shown(c.item) && c.text() == clearLabel && enabled(c.HWND) {
+			t.Fatal("clear button still enabled")
+		}
 	}
 }

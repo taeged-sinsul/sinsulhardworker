@@ -17,6 +17,7 @@ import (
 	"github.com/rodrigocfd/windigo/win"
 
 	"sinsulhardworker/internal/domain"
+	"sinsulhardworker/internal/inputfmt"
 	platform "sinsulhardworker/internal/platform/windows"
 	"sinsulhardworker/internal/report/xlsx"
 	"sinsulhardworker/internal/store/sqlite"
@@ -44,8 +45,8 @@ func run() error {
 	smoke := flag.Bool("smoke-test", false, "격리된 테스트 환경에서 실행")
 	demo := flag.Bool("test-alarm", false, "temporary one-off alarm in eight seconds")
 	title := flag.String("one-off", "", "add a one-off task")
-	received := flag.String("received", "", "local receipt time today (HH:MM, default now)")
-	due := flag.String("due", "", "local due time today (HH:MM)")
+	received := flag.String("received", "", "local receipt time today (e.g. 9, 930, 09:30, default now)")
+	due := flag.String("due", "", "local due time today (e.g. 14, 1430, 14:30)")
 	startup := flag.String("startup", "", "explicitly set login startup to on or off")
 	template := flag.String("template", "", "daily report template path")
 	output := flag.String("output", "", "new .xlsx filename under data/reports")
@@ -168,7 +169,7 @@ func run() error {
 		_ = platform.NormalizeStartup(settings, platform.Startup{})
 	}
 	if add {
-		item, err := domain.NewOneOff(*title, *received, *due, time.Now())
+		item, err := newOneOff(*title, *received, *due, time.Now())
 		if err != nil {
 			return err
 		}
@@ -206,6 +207,19 @@ func run() error {
 		}
 	}
 	return ui.Run(name, version, store, settings, options)
+}
+
+func newOneOff(title, received, due string, now time.Time) (domain.WorkItem, error) {
+	var ok bool
+	if received != "" {
+		if received, ok = inputfmt.NormalizeTime(received); !ok {
+			return domain.WorkItem{}, errors.New("invalid --received time")
+		}
+	}
+	if due, ok = inputfmt.NormalizeTime(due); !ok {
+		return domain.WorkItem{}, errors.New("invalid or missing --due time")
+	}
+	return domain.NewOneOff(title, received, due, now)
 }
 
 // Check parents before children, before SQLite or a dependency writes through

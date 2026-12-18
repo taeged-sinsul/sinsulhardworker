@@ -160,16 +160,17 @@ func (p *page) journal() {
 	p.card(770, y, 366, 100)
 	p.title(790, y+12, 300, "단발성 업무 빠른 추가")
 	var title *control
-	p.fill(func() { title = p.edit(790, y+46, 170, fieldH, "").cue("업무 제목") })
+	p.fill(func() { title = p.edit(790, y+46, 150, fieldH, "").cue("업무 제목") })
 	var alarm *control
 	p.right(func() {
-		alarm = p.edit(968, y+46, 72, fieldH, "").cue("HH:MM")
-		p.button(1048, y+46, 68, "추가", false, func() {
-			if p.addWork(title.value(), p.day.Format(time.DateOnly), alarm.value(), "") {
+		alarm = p.timeEdit(948, y+46, 92, "")
+		add := p.button(1048, y+46, 68, "추가", false, func() {
+			if p.addWork(title, nil, alarm, p.day.Format(time.DateOnly), "") {
 				title.set("")
 				alarm.set("")
 			}
 		})
+		submitWith(add, title, alarm)
 	})
 	y += 100 + cardGap
 	p.card(770, y, 366, 650-y)
@@ -230,28 +231,26 @@ func workTime(i domain.WorkItem) string {
 	}
 	return i.DueAt.Format("15:04")
 }
-func (a *app) addWork(title, date, hhmm, note string) bool {
-	if title == "" {
-		a.warn(ko("업무 제목을 입력해 주세요."))
+
+// addWork adds one-off work from a form and reports whether it was added.
+// date is nil on the quick add, which uses day. Shorthand such as 20261012
+// or 930 is accepted and shown in its canonical form. An invalid field is
+// outlined and focused; after a successful add the title has the focus for
+// the next entry.
+func (p *page) addWork(title, date, alarm *control, day, note string) bool {
+	if date != nil {
+		day = date.committed()
+	}
+	w, err := workInput(title.value(), day, alarm.committed(), time.Now())
+	if err != nil {
+		p.reject(err, map[string]*control{"title": title, "date": date, "time": alarm})
 		return false
 	}
-	notify := hhmm != ""
-	if !notify {
-		hhmm = "23:59"
-	}
-	due, err := time.ParseInLocation("2006-01-02 15:04", date+" "+hhmm, time.Local)
-	if err != nil || len(hhmm) != 5 {
-		a.warn(ko("날짜는 YYYY-MM-DD, 시간은 HH:MM 형식으로 입력해 주세요."))
-		return false
-	}
-	now := time.Now()
-	if due.Before(now) {
-		now = due
-	}
-	_, err = a.store.AddOneOff(title, note, now, due, notify)
-	a.mutated(err)
+	_, err = p.store.AddOneOff(w.title, note, w.received, w.due, w.notify)
+	p.mutated(err)
 	if err == nil {
-		a.success(workAdded)
+		p.success(workAdded)
+		title.SetFocus()
 	}
 	return err == nil
 }
@@ -279,22 +278,23 @@ func (p *page) oneOffs() {
 	p.label(676, 124, 72, "제목")
 	title := p.edit(756, 124, 360, fieldH, "").cue("무엇을 해야 하나요?")
 	p.label(676, 168, 72, "기한")
-	date := p.edit(756, 168, 130, fieldH, time.Now().Format(time.DateOnly)).cue("YYYY-MM-DD")
+	date := p.dateEdit(756, 168, 130, time.Now().Format(time.DateOnly))
 	var alarm *control
 	p.left(func() {
 		p.label(904, 168, 48, "알람")
-		alarm = p.edit(952, 168, 104, fieldH, "").cue("HH:MM")
+		alarm = p.timeEdit(952, 168, 96, "")
 	})
 	p.label(676, 212, 72, "메모")
-	note := p.edit(756, 212, 360, 90, "")
+	note := p.edit(756, 212, 360, 90, "").cue(cueMemo)
 	p.right(func() {
-		p.button(1004, 318, 112, "업무 추가", true, func() {
-			if p.addWork(title.value(), date.value(), alarm.value(), note.text()) {
+		add := p.button(1004, 318, 112, "업무 추가", true, func() {
+			if p.addWork(title, date, alarm, "", note.text()) {
 				title.set("")
 				alarm.set("")
 				note.set("")
 			}
 		})
+		submitWith(add, title, date, alarm)
 	})
 
 	var items []domain.WorkItem
@@ -323,7 +323,7 @@ func (p *page) oneOffs() {
 		}
 		return "기한 " + i.DueAt.Format("2006-01-02") + "   ·   " + alarm + "   ·   " + oneOffStatus(*i)
 	})
-	detail := p.edit(676, 488, 440, 102, "", co.ES_READONLY)
+	detail := p.edit(676, 488, 440, 102, "", co.ES_READONLY) // its placeholder follows the selection
 	var done, del *control
 	p.right(func() {
 		done = p.button(940, 602, 84, "완료", false, func() {
@@ -345,10 +345,11 @@ func (p *page) oneOffs() {
 		i := sel()
 		done.EnableWindow(i != nil && !i.Completed)
 		del.EnableWindow(i != nil)
-		memo := ""
+		memo, placeholder := "", ""
 		if i != nil {
-			memo = i.Note
+			memo, placeholder = i.Note, cueNoMemo
 		}
+		detail.cue(placeholder)
 		detail.set(memo)
 		p.main.InvalidateRect(nil, false)
 	}
@@ -373,6 +374,13 @@ func (p *page) routines() {
 	p.cols = []span{{contentL, 584}, {600, contentR}}
 	p.yb = 360
 	p.heading(248, 22, 240, "반복 루틴")
+	// Created first, so Tab runs from the header action through the list
+	// into the editor; a new routine starts in 이름.
+	var fresh func()
+	var name *control
+	p.right(func() {
+		p.button(476, 22, 108, "+ 새 루틴", false, func() { fresh(); name.SetFocus() })
+	})
 	list := p.list(248, 76, 336, 574, []string{"시간", "사용", "루틴"}, 64, 52, 0)
 	list.empty = "등록된 루틴이 없습니다"
 	var rules []domain.RoutineRule
@@ -386,7 +394,7 @@ func (p *page) routines() {
 		return "루틴 편집"
 	})
 	p.label(620, 128, 96, "이름")
-	name := p.edit(724, 128, 392, fieldH, "").cue("예: 주간 보고서 제출")
+	name = p.edit(724, 128, 392, fieldH, "").cue("예: 주간 보고서 제출")
 	p.label(620, 174, 96, "반복")
 	kind := p.combo(724, 174, 140, []string{"매일", "매주"}, 0)
 	enabled := p.check(884, 177, 90, "사용", true)
@@ -401,11 +409,12 @@ func (p *page) routines() {
 		}
 	}
 	p.label(620, 262, 96, "알림 시간")
-	at := p.edit(724, 262, 110, fieldH, "").cue("HH:MM")
+	at := p.timeEdit(724, 262, 96, "")
 	var pre *control
 	p.left(func() {
 		p.label(860, 262, 84, "사전 알림")
-		pre = p.edit(944, 262, 80, fieldH, "").cue("0")
+		pre = p.edit(944, 262, 80, fieldH, "", co.ES_NUMBER).cue("0")
+		send(pre.HWND, co.EM_SETLIMITTEXT, 4, 0)
 		p.label(1032, 262, 40, "분 전")
 	})
 	p.label(620, 306, 96, "체크리스트")
@@ -440,15 +449,12 @@ func (p *page) routines() {
 		del.EnableWindow(r.ID != 0)
 		p.main.InvalidateRect(nil, false)
 	}
-	fresh := func() { list.selectRow(-1); load(domain.RoutineRule{Enabled: true, TimeHHMM: "09:00"}) }
+	fresh = func() { list.selectRow(-1); load(domain.RoutineRule{Enabled: true, TimeHHMM: "09:00"}) }
 	list.change = func() {
 		if i := list.selectedRow(); i >= 0 && i < len(rules) {
 			load(rules[i])
 		}
 	}
-	p.right(func() {
-		p.button(476, 22, 108, "+ 새 루틴", false, fresh)
-	})
 	p.right(func() {
 		p.button(800, 602, 110, "알람 테스트", false, func() {
 			p.testTitle = name.value()
@@ -469,31 +475,31 @@ func (p *page) routines() {
 				p.success(routineDeleted)
 			}
 		})
-		p.button(1010, 602, 106, "저장", true, func() {
-			n, err := strconv.Atoi(pre.value())
-			if err != nil || n < 0 || n > 1439 || name.value() == "" {
-				p.warn(ko("이름과 사전 알림(0~1439분)을 확인해 주세요."))
+		save := p.button(1010, 602, 106, "저장", true, func() {
+			weekly, mask := kind.index() == 1, 0
+			for j, d := range days {
+				if weekly && d.checked() {
+					mask |= 1 << ((j + 1) % 7)
+				}
+			}
+			in, err := routineInput(name.value(), at.committed(), pre.value(), weekly, mask)
+			if err != nil {
+				p.reject(err, map[string]*control{"name": name, "time": at, "pre": pre, "days": days[0]})
 				return
 			}
 			r := rule
-			r.Name = name.value()
+			r.Name = in.name
 			r.Enabled = enabled.checked()
-			r.TimeHHMM = at.value()
-			r.PreAlertMin = n
+			r.TimeHHMM = in.at
+			r.PreAlertMin = in.preAlert
 			r.LinkOrPath = path.value()
 			r.Checklist = nil
 			if checklist.value() != "" {
 				r.Checklist = strings.Split(checklist.value(), "\n")
 			}
-			r.RecurrenceKind = "daily"
-			r.WeekdayMask = 0
-			if kind.index() == 1 {
-				r.RecurrenceKind = "weekly"
-				for j, d := range days {
-					if d.checked() {
-						r.WeekdayMask |= 1 << ((j + 1) % 7)
-					}
-				}
+			r.RecurrenceKind, r.WeekdayMask = "daily", 0
+			if weekly {
+				r.RecurrenceKind, r.WeekdayMask = "weekly", mask
 			}
 			id, err := p.store.SaveRoutineRule(r)
 			if err != nil {
@@ -506,6 +512,7 @@ func (p *page) routines() {
 			p.refresh()
 			p.success(routineSaved)
 		})
+		submitWith(save, name, at, pre, path)
 	})
 	p.refresh = func() {
 		all, err := p.store.RoutineRules()

@@ -8,10 +8,33 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/xuri/excelize/v2"
 	"sinsulhardworker/internal/domain"
 )
+
+func TestOneOffTimeFlags(t *testing.T) {
+	now := time.Date(2026, 10, 12, 8, 15, 0, 0, time.Local)
+	for _, tc := range []struct{ received, due, start, end string }{
+		{"930", "14.30", "09:30", "14:30"},
+		{"９시", "9:5", "09:00", "09:05"},
+		{"", "0900", "08:15", "09:00"},
+		{"09:00", "9", "09:00", "09:00"},
+	} {
+		item, err := newOneOff("Task", tc.received, tc.due, now)
+		if err != nil || item.ReceivedAt.Format("15:04") != tc.start || item.DueAt.Format("15:04") != tc.end {
+			t.Errorf("%+v: got %+v, %v", tc, item, err)
+		}
+	}
+	for _, tc := range []struct{ received, due string }{
+		{"930", "929"}, {"", "8"}, {"999", "14"}, {"9", "2400"}, {"9", ""},
+	} {
+		if _, err := newOneOff("Task", tc.received, tc.due, now); err == nil {
+			t.Errorf("accepted --received %q --due %q", tc.received, tc.due)
+		}
+	}
+}
 
 func TestStorageRejectsRedirects(t *testing.T) {
 	parent := t.TempDir()

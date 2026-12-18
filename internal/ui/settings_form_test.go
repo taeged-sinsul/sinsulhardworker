@@ -89,7 +89,6 @@ func TestUnsavedSettingsIgnoresNormalizedDefaults(t *testing.T) {
 		"flow project":      func(f *settingsForm) { f.FlowDefaultProject = "업무" },
 		"update repository": func(f *settingsForm) { f.UpdateRepository = "owner/repo" },
 		"auto update":       func(f *settingsForm) { f.AutoCheckUpdates = !f.AutoCheckUpdates },
-		"tray":              func(f *settingsForm) { f.TrayIcon = !f.TrayIcon },
 		"startup":           func(f *settingsForm) { f.StartWithWindows = !f.StartWithWindows },
 		"close to tray":     func(f *settingsForm) { f.CloseToTray = !f.CloseToTray },
 	} {
@@ -296,9 +295,17 @@ func TestValidateSettings(t *testing.T) {
 		edit  func(*settingsForm)
 	}{
 		{"AuthorName", func(f *settingsForm) { f.AuthorName = `홍\길동` }},
-		{"HireDate", func(f *settingsForm) { f.HireDate = "2024/03/02" }},
+		{"HireDate", func(f *settingsForm) { f.HireDate = "2024-02-30" }},
+		{"HireDate", func(f *settingsForm) { f.HireDate = "2024/13/40" }},
+		{"HireDate", func(f *settingsForm) { f.HireDate = "내일" }},
 		{"S3Bucket", func(f *settingsForm) { f.S3Bucket = "-Bad" }},
 		{"S3Bucket", func(f *settingsForm) { f.S3Bucket = "ab" }},
+		{"FlowBaseURL", func(f *settingsForm) { f.FlowMode, f.FlowBaseURL = domain.FlowDirect, "http://flow.example" }},
+		{"FlowBaseURL", func(f *settingsForm) { f.FlowMode, f.FlowBaseURL = domain.FlowDirect, "flow.example" }},
+		{"FlowBaseURL", func(f *settingsForm) { f.FlowMode, f.FlowBaseURL = domain.FlowDirect, "ftp://flow.example" }},
+		{"FlowBaseURL", func(f *settingsForm) { f.FlowMode, f.FlowBaseURL = domain.FlowDirect, "https://:443" }},
+		{"FlowBaseURL", func(f *settingsForm) { f.FlowMode, f.FlowBaseURL = domain.FlowDirect, "https://flow.example/?q=x" }},
+		{"FlowBaseURL", func(f *settingsForm) { f.FlowMode, f.FlowBaseURL = domain.FlowDirect, "https://flow.example/#a" }},
 	} {
 		f := valid
 		tc.edit(&f)
@@ -307,7 +314,8 @@ func TestValidateSettings(t *testing.T) {
 			t.Errorf("%s: got %v", tc.field, bad)
 			continue
 		}
-		assertKorean(t, bad.Msg)
+		// Product names and address schemes are the only Latin words.
+		assertKorean(t, strings.NewReplacer("Flow", "", "URL", "", "https://", "", "http://", "").Replace(bad.Msg))
 		if bad.Error() != bad.Msg || invalidShort(bad.Field) == "" || settingsFieldGroup(bad.Field) == 0 {
 			t.Errorf("%s: incomplete report", tc.field)
 		}
@@ -328,6 +336,115 @@ func TestValidateSettings(t *testing.T) {
 	f.HireDate = ""
 	if bad := validateSettings(f); bad != nil {
 		t.Fatal(bad)
+	}
+	// Shorthand hire dates are accepted as typed, before any blur.
+	for _, v := range []string{"20241012", "2024.10.12", "2024/10/12", "2024년 10월 12일", " 2024-10-12 "} {
+		f.HireDate = v
+		if bad := validateSettings(f); bad != nil {
+			t.Errorf("%q: %v", v, bad)
+		}
+		if got := normalizeHireDate(v); got != "2024-10-12" {
+			t.Errorf("%q normalized to %q", v, got)
+		}
+	}
+	// Flow addresses are checked only for direct calls; blank means not set up.
+	f = valid
+	for mode, url := range map[string]string{domain.FlowDirect: "", domain.FlowPocketBase: "http://flow.example", domain.FlowDisabled: "nonsense"} {
+		f.FlowMode, f.FlowBaseURL = mode, url
+		if bad := validateSettings(f); bad != nil {
+			t.Errorf("%s %q: %v", mode, url, bad)
+		}
+	}
+	f.FlowMode = domain.FlowDirect
+	for _, url := range []string{"https://flow.example/api", " https://flow.example ", "http://localhost:8080", "http://127.0.0.1:9000"} {
+		f.FlowBaseURL = url
+		if bad := validateSettings(f); bad != nil {
+			t.Errorf("%q: %v", url, bad)
+		}
+	}
+	if settingsFieldGroup("FlowBaseURL") != groupLinks || invalidShort("FlowBaseURL") == "" {
+		t.Fatal("FlowBaseURL report")
+	}
+}
+
+// A shorthand hire date that names the saved date is not an unsaved change.
+func TestHireDateShorthandNotDirty(t *testing.T) {
+	saved := domain.Defaults()
+	saved.HireDate = "2024-03-02"
+	for _, v := range []string{"20240302", "2024.3.2", "2024-3-2"} {
+		form := shownForm(saved)
+		form.HireDate = v
+		if got := diffFields(form, saved, testProviders); len(got) != 0 {
+			t.Errorf("%q reported as %v", v, got)
+		}
+	}
+	form := shownForm(saved)
+	form.HireDate = "20240303"
+	if got := diffFields(form, saved, testProviders); !slices.Equal(got, []string{"HireDate"}) {
+		t.Fatal("changed hire date", got)
+	}
+	// An invalid value stays as typed and is a change.
+	form.HireDate = "2024-13"
+	if !unsavedSettings(form, saved, testProviders) {
+		t.Fatal("invalid hire date not reported")
+	}
+}
+
+// The tray icon is always shown and minimizing always hides to it: the form
+// has no choice for either, and saved legacy values never mark it dirty.
+func TestTrayTogglesRemoved(t *testing.T) {
+	typ := reflect.TypeOf(settingsForm{})
+	for _, name := range []string{"TrayIcon", "MinimizeToTray"} {
+		if _, ok := typ.FieldByName(name); ok {
+			t.Errorf("%s is a form field", name)
+		}
+		if settingsFieldGroup(name) != 0 {
+			t.Errorf("%s still belongs to a sub-tab", name)
+		}
+	}
+	saved := domain.Defaults()
+	legacy := saved
+	legacy.TrayIcon, legacy.MinimizeToTray = false, false
+	if got := diffFields(shownForm(saved), legacy, testProviders); len(got) != 0 {
+		t.Fatal("legacy tray settings reported", got)
+	}
+	assertKorean(t, trayAlwaysNote)
+	for _, want := range []string{"트레이 아이콘", "항상", "최소화"} {
+		if !strings.Contains(trayAlwaysNote, want) {
+			t.Errorf("trayAlwaysNote lacks %q", want)
+		}
+	}
+}
+
+func TestTemplateLabel(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	templates := domain.PathsFor(dataDir).TemplatesDir()
+	hash := strings.Repeat("1a2b3c4d", 8)
+	for _, tc := range []struct{ path, want string }{
+		{"", ""},
+		{"  ", ""},
+		{filepath.Join(templates, syncengine.CompanyTemplate+"-"+hash+".xlsx"), "앱 폴더에 보관됨 · 1a2b3c4d"},
+		{filepath.Join(templates, syncengine.PersonalTemplate+"-"+hash+".md"), "앱 폴더에 보관됨 · 1a2b3c4d"},
+		{filepath.Join(templates, "pulled.xlsx"), "앱 폴더에 보관됨 · pulled.xlsx"},
+		{filepath.Join(t.TempDir(), "downloads", "회사 양식.xlsx"), "회사 양식.xlsx · 저장 전"},
+	} {
+		got := templateLabel(dataDir, tc.path)
+		if got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.path, got, tc.want)
+		}
+		if got != "" {
+			assertKorean(t, strings.NewReplacer(".xlsx", "", "pulled", "").Replace(got))
+		}
+	}
+	if runtime.GOOS == "windows" {
+		upper := strings.ToUpper(filepath.Join(templates, syncengine.CompanyTemplate+"-"+hash+".xlsx"))
+		if got := templateLabel(dataDir, upper); !strings.HasPrefix(got, templateStoredKO) {
+			t.Fatal("case-only difference", got)
+		}
+	}
+	// Without a data folder every file is one picked from elsewhere.
+	if got := templateLabel("", filepath.Join(templates, "a.md")); got != "a.md · 저장 전" {
+		t.Fatal(got)
 	}
 }
 

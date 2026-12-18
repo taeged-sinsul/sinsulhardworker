@@ -416,7 +416,7 @@ func (p *page) managedFiles() func() {
 	p.card(580, 116, 556, 534)
 	p.title(600, 134, 420, "파일 등록 · 편집")
 	p.label(600, 184, 98, "이름")
-	name := p.edit(704, 184, 412, fieldH, "")
+	name := p.edit(704, 184, 412, fieldH, "").cue(cueFileName)
 	p.label(600, 236, 98, "로컬 파일")
 	local := p.edit(704, 236, 310, fieldH, "").cue("비워 두면 내려받을 때 자동 지정")
 	p.right(func() {

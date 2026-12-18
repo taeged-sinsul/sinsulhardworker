@@ -3,6 +3,7 @@ package sqlite
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -52,6 +53,35 @@ func TestV3Migration(t *testing.T) {
 	check(t, err)
 	if len(ops) != 3 || ops[0].Op != "delete" || ops[0].DeletedAt == "" || bytes.Contains(ops[2].PayloadJSON, []byte("private")) {
 		t.Fatal(ops)
+	}
+}
+
+func TestTrayAndStartupSettingsStayLocal(t *testing.T) {
+	s := memoryStore(t)
+	check(t, s.UpdateSettings(func(v *domain.AppSettings) {
+		v.TrayIcon, v.MinimizeToTray = false, false
+		v.StartWithWindows, v.CloseToTray = true, true
+	}))
+	if n, err := s.PendingOutboxCount(); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	check(t, s.UpdateSettings(func(v *domain.AppSettings) { v.AuthorName = "writer" }))
+	ops, err := s.PendingOutbox(10)
+	check(t, err)
+	if len(ops) != 1 || ops[0].EntityType != domain.EntityAppSettings {
+		t.Fatal(ops)
+	}
+	var payload map[string]json.RawMessage
+	check(t, json.Unmarshal(ops[0].PayloadJSON, &payload))
+	for key := range payload {
+		switch key {
+		case "author_name", "hire_date", "day_count_mode", "company_today_col_d_mode", "ai_provider", "alarm_escalate_minutes":
+		default:
+			t.Errorf("local setting %q leaked into outbox", key)
+		}
+	}
+	if string(payload["author_name"]) != `"writer"` {
+		t.Fatal("shared setting missing from outbox")
 	}
 }
 

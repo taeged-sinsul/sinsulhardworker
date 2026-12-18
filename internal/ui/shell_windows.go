@@ -53,6 +53,7 @@ type app struct {
 	font                          win.HFONT
 	fonts                         map[fontKey]win.HFONT
 	lineH                         int32
+	layoutDPI                     int // common scale for the main canvas, controls and hit testing
 	whiteBrush, greyBrush         win.HBRUSH
 	settings                      domain.AppSettings
 	store                         *sqlite.Store
@@ -85,6 +86,22 @@ type app struct {
 	flowRefreshQueued             bool      // a trailing SSE reload is scheduled
 	// dialog answers confirm and ask instead of a message box. Tests set it.
 	dialog func(text string, buttons co.MB) co.ID
+
+	className       string // window class prefix; empty in headless tests
+	statusTone      tone   // tone of status, the last message
+	brushes         map[int]win.HBRUSH
+	tooltip         win.HWND
+	tooltipFailed   bool
+	settingsSavedAt time.Time // last successful settings save
+
+	// Toast state, see toast_windows.go.
+	toast       win.HWND
+	toastFailed bool
+	toastTone   tone
+	toastText   string
+	toastAt     time.Time
+	toastPhase  int
+	toastAlpha  int
 }
 
 // The scheduler plans and dispatches on the window thread. A cancelled timer
@@ -148,6 +165,13 @@ func postInstance(name string, msg co.WM) error {
 type windowProc func(win.HWND, co.WM, win.WPARAM, win.LPARAM) uintptr
 
 func (a *app) create(name string, proc windowProc, style co.WS, ex co.WS_EX, classStyle co.CS) (win.HWND, error) {
+	// Both have a null owner so hiding the main window cannot hide the alarm.
+	return a.createOwned(name, proc, style, ex, classStyle, 0)
+}
+
+// createOwned registers a window class and creates its window, owned by
+// owner when it is not 0.
+func (a *app) createOwned(name string, proc windowProc, style co.WS, ex co.WS_EX, classStyle co.CS, owner win.HWND) (win.HWND, error) {
 	class, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return 0, err
@@ -163,16 +187,38 @@ func (a *app) create(name string, proc windowProc, style co.WS, ex co.WS_EX, cla
 	if err != nil {
 		return 0, err
 	}
-	// Both have a null owner so hiding the main window cannot hide the alarm.
-	return win.CreateWindowEx(ex, win.ClassNameAtom(atom), "SinsulHardWorker", style, win.POINT{}, win.SIZE{Cx: 1, Cy: 1}, 0, 0, a.instance, 0)
+	return win.CreateWindowEx(ex, win.ClassNameAtom(atom), "SinsulHardWorker", style, win.POINT{}, win.SIZE{Cx: 1, Cy: 1}, owner, 0, a.instance, 0)
+}
+
+// brush returns a cached solid brush for static backgrounds.
+func (a *app) brush(rgb int) win.HBRUSH {
+	if b, ok := a.brushes[rgb]; ok {
+		return b
+	}
+	b, err := win.CreateBrushIndirect(&win.LOGBRUSH{Style: co.BRS_SOLID, Color: color(rgb)})
+	if err != nil {
+		return a.whiteBrush
+	}
+	if a.brushes == nil {
+		a.brushes = map[int]win.HBRUSH{}
+	}
+	a.brushes[rgb] = b
+	return b
+}
+
+func (a *app) freeBrushes() {
+	for _, b := range a.brushes {
+		b.DeleteObject()
+	}
+	a.brushes = nil
 }
 
 func Run(name, version string, s *sqlite.Store, settings domain.AppSettings, options Options) error {
-	a := &app{Options: options, store: s, settings: settings, version: version, day: time.Now(), byHandle: map[win.HWND]*control{}, navHot: -1, saved: "저장됨"}
+	a := &app{Options: options, store: s, settings: settings, version: version, day: time.Now(), byHandle: map[win.HWND]*control{}, navHot: -1, saved: memoSaved, className: name}
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	hoverApp = a
 	defer func() { a.cancel(); a.workers.Wait() }()
-	if err := win.InitCommonControlsEx(co.ICC_LISTVIEW_CLASSES | co.ICC_STANDARD_CLASSES); err != nil {
+	if err := win.InitCommonControlsEx(co.ICC_LISTVIEW_CLASSES | co.ICC_STANDARD_CLASSES | co.ICC_BAR_CLASSES); err != nil {
 		return err
 	}
 	var err error
@@ -196,24 +242,45 @@ func Run(name, version string, s *sqlite.Store, settings domain.AppSettings, opt
 	if err != nil {
 		return err
 	}
+	// Destroy the owner (and its child controls, tooltip, toast and timers)
+	// before releasing any GDI objects still in use by those windows.
+	defer func() {
+		if a.main.IsWindow() {
+			a.main.DestroyWindow()
+		}
+		hoverApp = nil
+		a.freeFonts()
+		if a.font != 0 {
+			a.font.DeleteObject()
+		}
+		if a.whiteBrush != 0 {
+			a.whiteBrush.DeleteObject()
+		}
+		if a.greyBrush != 0 {
+			a.greyBrush.DeleteObject()
+		}
+	}()
 	platform.Round(a.main)
 	if err = a.place(false); err != nil {
 		return err
 	}
 
 	a.setFont()
-	defer func() { a.font.DeleteObject(); a.freeFonts() }()
 	a.whiteBrush, err = win.CreateBrushIndirect(&win.LOGBRUSH{Style: co.BRS_SOLID, Color: color(white)})
 	if err != nil {
 		return err
 	}
-	defer a.whiteBrush.DeleteObject()
 	a.greyBrush, err = win.CreateBrushIndirect(&win.LOGBRUSH{Style: co.BRS_SOLID, Color: color(readonlyFill)})
 	if err != nil {
 		return err
 	}
-	defer a.greyBrush.DeleteObject()
-	if settings.TrayIcon || options.Hidden {
+	// A hidden launch always gets a tray icon, even with the icon turned off,
+	// so the window can be restored. At login Explorer may still be starting:
+	// retry briefly, then show the window instead of staying unreachable.
+	var trayErr error
+	if options.Hidden {
+		trayErr = retry(trayRetries, trayRetryWait, func() error { return a.tray(addIcon) })
+	} else if settings.TrayIcon {
 		if err = a.tray(addIcon); err != nil {
 			return err
 		}
@@ -247,9 +314,13 @@ func Run(name, version string, s *sqlite.Store, settings domain.AppSettings, opt
 	})
 	defer a.scheduler.Stop()
 	a.initSync()
+	// Record exports whose files were saved before a crash or a failed
+	// history write.
+	a.reconcileExports()
 	a.reconcile()
-	if !options.Hidden {
+	if !options.Hidden || !a.trayAdded {
 		a.open()
+		a.warn(trayErr)
 	}
 	if options.AfterInit != nil {
 		a.background(func() func() {
@@ -276,7 +347,7 @@ func Run(name, version string, s *sqlite.Store, settings domain.AppSettings, opt
 }
 
 func (a *app) setFont() {
-	dpi := a.main.GetDpiForWindow()
+	dpi := a.fitDPI()
 	f := win.LOGFONT{Height: fontHeight(fontBody.tenths, dpi), CharSet: co.CHARSET_DEFAULT, Quality: co.QUALITY_CLEARTYPE}
 	f.SetFaceName("Malgun Gothic")
 	font, err := win.CreateFontIndirect(&f)
@@ -295,7 +366,7 @@ func (a *app) setFont() {
 		a.main.ReleaseDC(dc)
 	}
 	old := a.font
-	a.font = font
+	a.font, a.layoutDPI = font, dpi
 	for h := range a.byHandle {
 		send(h, co.WM_SETFONT, uintptr(font), 1)
 	}
@@ -331,26 +402,8 @@ func (a *app) fail(err error) {
 	}
 }
 
-// message shows Korean text in the status bar.
-func (a *app) message(v string) { a.status = v; a.main.InvalidateRect(nil, false) }
-
-// fault reports an error in the status bar in Korean.
-func (a *app) fault(err error) {
-	if err != nil {
-		a.message(friendlyErrorKO("", err))
-	}
-}
-
-// warn reports an error in the status bar and, when visible, a message box.
-func (a *app) warn(err error) {
-	if err != nil {
-		text := friendlyErrorKO("", err)
-		a.message(text)
-		if a.main.IsWindowVisible() && !a.main.IsIconic() {
-			a.main.MessageBox(text, "SinsulHardWorker", co.MB_ICONWARNING)
-		}
-	}
-}
+// Feedback (message, success, progress, fault, warn, caution) lives in
+// toast_windows.go.
 
 func (a *app) confirm(v string) bool {
 	if a.dialog != nil {
@@ -431,10 +484,9 @@ func (a *app) discard(tab int) {
 	if p := a.pages[tab]; p != nil {
 		for _, c := range p.controls {
 			delete(a.byHandle, c.HWND)
+			a.untip(c)
+			// A ListView without LVS_SHAREIMAGELISTS destroys its current list.
 			c.DestroyWindow()
-			if c.imageList != 0 {
-				imageListFree.Call(c.imageList)
-			}
 		}
 		a.pages[tab] = nil
 	}
@@ -452,6 +504,7 @@ func (a *app) exit() {
 
 func (a *app) hide() {
 	a.flush()
+	a.dropToast()
 	a.opened = 0
 	a.main.ShowWindow(co.SW_HIDE)
 	a.refresh()
@@ -472,7 +525,7 @@ func (a *app) frameAt(x, y int) *control {
 		return nil
 	}
 	for _, c := range p.controls {
-		if c.kind != ctlEdit || c.bare || !p.visible(c.group) || !enabled(c.HWND) {
+		if c.kind != ctlEdit || c.bare || !p.shown(c.item) || !enabled(c.HWND) {
 			continue
 		}
 		if r := p.locate(c.item); x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h {
@@ -482,7 +535,8 @@ func (a *app) frameAt(x, y int) *control {
 	return nil
 }
 
-// invalidateFrame repaints the input frame around an edit.
+// invalidateFrame repaints the input frame, focus ring and inline error
+// caption around an edit.
 func (a *app) invalidateFrame(c *control) {
 	p := a.pages[a.tab]
 	if p == nil {
@@ -490,6 +544,6 @@ func (a *app) invalidateFrame(c *control) {
 	}
 	r := p.locate(c.item)
 	px := a.px
-	rc := win.RECT{Left: px(r.x) - 1, Top: px(r.y) - 1, Right: px(r.x+r.w) + 1, Bottom: px(r.y+r.h) + 1}
+	rc := win.RECT{Left: px(r.x) - 3, Top: px(r.y) - 3, Right: px(r.x+r.w) + 3, Bottom: px(r.y+r.h+16) + 3}
 	a.main.InvalidateRect(&rc, false)
 }

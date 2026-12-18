@@ -31,6 +31,9 @@ func (p *page) secretField(y int, key string) *secretField {
 			f.input.set("")
 			f.clearing = true
 			f.render()
+			if p.onEdit != nil {
+				p.onEdit(f.input)
+			}
 		})
 	})
 	f.input.change = func() {
@@ -50,21 +53,28 @@ func (f *secretField) reload(creds platform.Credentials) {
 	f.render()
 }
 
+// edited reports whether a key was typed or marked for deletion.
+func (f *secretField) edited() bool {
+	return f.clearing || send(f.input.HWND, co.WM_GETTEXTLENGTH, 0, 0) > 0
+}
+
+// render shows the key state in its semantic tone: green saved, amber about
+// to change and red about to be deleted.
 func (f *secretField) render() {
-	text := "○ 미등록"
+	text, t := "○ 미등록", toneNone
 	switch {
 	case f.clearing:
-		text = "● 삭제 예정"
+		text, t = "● 삭제 예정", toneError
 	case send(f.input.HWND, co.WM_GETTEXTLENGTH, 0, 0) > 0:
-		text = "● 변경 예정"
+		text, t = "● 변경 예정", toneWarn
 	case f.length > 0:
 		suffix := ""
 		if f.linked {
 			suffix = " · 서버 연동"
 		}
-		text = fmt.Sprintf("● 저장됨 (%d자%s)", f.length, suffix)
+		text, t = fmt.Sprintf("● 저장됨 (%d자%s)", f.length, suffix), toneSuccess
 	}
-	f.status.set(text)
+	f.status.setTone(text, t)
 	f.input.InvalidateRect(nil, true)
 }
 
@@ -111,7 +121,7 @@ var secretProc = syscall.NewCallback(func(w win.HWND, msg co.WM, wp win.WPARAM, 
 		r.Right -= r.Left
 		if size.Cx > 0 && r.Right > r.Left {
 			n := min(f.length, int((r.Right-r.Left)/size.Cx))
-			cv := canvas{dc: dc, dpi: w.GetDpiForWindow(), app: a}
+			cv := canvas{dc: dc, dpi: a.mainDPI(), app: a}
 			cv.textPx(r, fontBody, ink, strings.Repeat("●", n), 0)
 		}
 	}

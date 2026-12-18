@@ -3,17 +3,23 @@ package ui
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/rodrigocfd/windigo/co"
 	"github.com/rodrigocfd/windigo/win"
+
+	"sinsulhardworker/internal/domain"
+	"sinsulhardworker/internal/store/sqlite"
 )
 
 func TestPostBurst(t *testing.T) {
@@ -48,6 +54,37 @@ func trapDesktopHTTP(t *testing.T) {
 	t.Setenv("NO_PROXY", "")
 }
 
+func TestRetry(t *testing.T) {
+	failed := errors.New("explorer not ready")
+	for _, tc := range []struct{ fail, calls int }{{0, 1}, {2, 3}, {7, 8}, {20, 8}} {
+		calls := 0
+		err := retry(trayRetries, 0, func() error {
+			calls++
+			if calls <= tc.fail {
+				return failed
+			}
+			return nil
+		})
+		if calls != tc.calls || (err != nil) != (tc.fail >= trayRetries) {
+			t.Error(tc, calls, err)
+		}
+	}
+	if total := trayRetries * trayRetryWait; total > 3*time.Second {
+		t.Fatal("tray retry too long", total)
+	}
+}
+
+// trayIconExists reports whether w owns the app's notification area icon.
+// An empty modification changes nothing and fails for a missing icon.
+func trayIconExists(w win.HWND) bool {
+	data := iconData{Window: w, ID: 1}
+	data.Size = uint32(unsafe.Sizeof(data))
+	ok, _, _ := notify.Call(modifyIcon, uintptr(unsafe.Pointer(&data)))
+	return ok != 0
+}
+
+// TestDesktopSilentLaunches runs login-style launches with the defaults that
+// make them hardest to reach: no tray icon and closing exits.
 func TestDesktopSilentLaunches(t *testing.T) {
 	exe := os.Getenv("SHW_TEST_EXE")
 	if exe == "" {
@@ -55,11 +92,19 @@ func TestDesktopSilentLaunches(t *testing.T) {
 	}
 	trapDesktopHTTP(t)
 	dir := t.TempDir()
+	store, err := sqlite.Open(filepath.Join(dir, "work.db"))
+	check(t, err)
+	check(t, store.UpdateSettings(func(v *domain.AppSettings) { v.TrayIcon, v.CloseToTray = false, false }))
+	check(t, store.Close())
 	cls := fmt.Sprintf("SinsulHardWorker-%.8x", sha256.Sum256([]byte(strings.ToLower(dir))))
 	cmd := exec.Command(exe, "--data-dir", dir, "--tray")
 	check(t, cmd.Start())
 	var main, popup win.HWND
+	exited := false
 	defer func() {
+		if exited {
+			return
+		}
 		if main != 0 {
 			main.PostMessage(co.WM_COMMAND, trayExit, 0)
 		}
@@ -88,6 +133,8 @@ func TestDesktopSilentLaunches(t *testing.T) {
 		defer cancel()
 		check(t, exec.CommandContext(ctx, exe, append([]string{"--data-dir", dir}, args...)...).Run())
 	}
+	// A hidden launch adds a temporary icon even with the tray icon off.
+	wait("hidden launch has no tray icon", func() bool { return trayIconExists(main) })
 	launch("--tray")
 	launch("--hidden")
 	launch("--one-off", "Silent", "--received", "00:00", "--due", "00:00")
@@ -98,4 +145,30 @@ func TestDesktopSilentLaunches(t *testing.T) {
 	}
 	launch()
 	wait("ordinary launch did not restore main", main.IsWindowVisible)
+	// Restored, the temporary icon goes away and closing exits the app.
+	wait("temporary tray icon kept", func() bool { return !trayIconExists(main) })
+	main.PostMessage(co.WM_CLOSE, 0, 0)
+	waitExit := func(c *exec.Cmd) {
+		t.Helper()
+		timeout := time.AfterFunc(5*time.Second, func() { c.Process.Kill() })
+		defer timeout.Stop()
+		check(t, c.Wait())
+	}
+	exited = true
+	waitExit(cmd)
+
+	// An ordinary launch shows the main window without a tray icon.
+	normal := exec.Command(exe, "--data-dir", dir)
+	check(t, normal.Start())
+	defer normal.Process.Kill() // after a failed check; harmless once exited
+	main = 0
+	wait("ordinary launch hid main", func() bool {
+		main, _ = win.FindWindow(win.ClassNameStr(cls), "")
+		return main != 0 && main.IsWindowVisible()
+	})
+	if trayIconExists(main) {
+		t.Error("ordinary launch added a tray icon")
+	}
+	main.PostMessage(co.WM_CLOSE, 0, 0)
+	waitExit(normal)
 }

@@ -88,27 +88,34 @@ func syncTime(raw, layout string) string {
 	return "기록 없음"
 }
 
+// syncLabel is the sync state in words. Its color is syncState's dot.
 func (a *app) syncLabel() string {
+	_, label := a.syncState()
+	return label
+}
+
+// syncState returns the dot color and label of the sync state.
+func (a *app) syncState() (int, string) {
 	s := a.syncStatus
 	switch {
 	case s.Syncing:
-		return "동기화 ◐ 진행 중"
+		return blue, "동기화 진행 중"
 	case !s.LoggedIn && s.LastError == syncengine.ErrAuthNeeded.Error():
-		return "동기화 ○ 다시 로그인 필요"
+		return amber, "다시 로그인 필요"
 	case !s.LoggedIn:
-		return "로컬 모드"
+		return faint, "로컬 모드"
 	case s.LastError == syncengine.ErrOffline.Error():
-		return "동기화 ○ 오프라인"
+		return amber, "동기화 오프라인"
 	case s.LastError != "":
-		return "동기화 ● 오류"
+		return red, "동기화 오류"
 	case s.PendingCount > 0:
-		return fmt.Sprintf("동기화 ○ 대기 %d건", s.PendingCount)
+		return amber, fmt.Sprintf("동기화 대기 %d건", s.PendingCount)
 	case !a.settings.SyncEnabled:
-		return "자동 동기화 꺼짐"
+		return faint, "자동 동기화 꺼짐"
 	case s.LastSyncAt == "":
-		return "동기화 ○ 대기 중"
+		return faint, "동기화 대기 중"
 	default:
-		return "동기화 ● 완료 " + syncTime(s.LastSyncAt, "15:04")
+		return okInk, "동기화 완료 " + syncTime(s.LastSyncAt, "15:04")
 	}
 }
 
@@ -149,10 +156,11 @@ func (a *app) reloadSyncData(rebuild bool) {
 	a.reconcile()
 }
 
-// settingsNotice updates the footer notice of the settings page, if one exists.
-func (a *app) settingsNotice(text string) {
-	if p := a.pages[settingsTab]; p != nil && p.notice != nil {
-		p.notice.set(text)
+// settingsNotice updates the action bar chip of the settings page, if one
+// exists.
+func (a *app) settingsNotice(text string, t tone) {
+	if p := a.pages[settingsTab]; p != nil && p.notice != nil && !p.hasUnsavedChanges() {
+		p.setChip(p.notice, text, t)
 	}
 }
 
@@ -163,8 +171,9 @@ func (a *app) syncAction(progress, success string, reload bool, work func(contex
 }
 
 // syncActionThen is syncAction with a hook that runs on the UI thread when
-// work finishes, with its error or nil.
-func (a *app) syncActionThen(progress, success string, reload bool, work func(context.Context) error, done func(error)) {
+// work finishes, with its error or nil. When done returns true it has
+// reported the outcome itself.
+func (a *app) syncActionThen(progress, success string, reload bool, work func(context.Context) error, done func(error) bool) {
 	if a.Engine == nil || a.syncBusy {
 		return
 	}
@@ -173,7 +182,7 @@ func (a *app) syncActionThen(progress, success string, reload bool, work func(co
 	rebuild := !a.syncStatus.LoggedIn || a.restoring
 	a.syncBusy = true
 	a.refreshSync()
-	a.message(progress)
+	a.progress(progress)
 	a.background(func() func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 2*time.Minute)
 		defer cancel()
@@ -194,14 +203,14 @@ func (a *app) syncActionThen(progress, success string, reload bool, work func(co
 				}
 			}
 			a.refreshSync()
-			if done != nil {
-				done(err)
+			if done != nil && done(err) {
+				return
 			}
 			if err != nil {
 				a.warn(err)
 				return
 			}
-			a.message(success)
+			a.success(success)
 		}
 	})
 }
@@ -242,37 +251,50 @@ func (a *app) applySyncSettings(keys syncengine.KeysUpdate, templates *[2]string
 			}
 		}
 		return nil
-	}, func(err error) {
-		// The settings are saved locally; do not leave the "saved" notice as is.
+	}, func(err error) bool {
+		// The settings are saved locally; do not leave the "saved" notice as
+		// is. A failed upload is a partial success: amber, not red.
 		if err != nil {
-			a.settingsNotice(failure)
-		} else if templates != nil {
-			a.settingsNotice(templatesSaved)
+			a.settingsNotice(failure, toneWarn)
+			a.caution(err)
+			return true
 		}
+		if templates != nil {
+			a.settingsNotice(templatesSaved, toneSuccess)
+		}
+		return false
 	})
 }
 
 const keyPushFailed = "로컬에 저장되었으나 서버 키 동기화에 실패했습니다."
 
 func (p *page) syncPreferences(personal, company *control) (server, email, auto, bucket, archive *control) {
-	p.card(248, 116, 888, 254)
-	p.title(268, 132, 260, "PocketBase 계정")
-	p.dynamic(530, 132, 586, 22, fontCaption, muted, co.DT_RIGHT, func() string {
-		if p.Engine == nil {
+	// 계정: connection pill, server, email, password and account actions.
+	p.card(248, 116, 888, 238)
+	p.title(268, 130, 300, "PocketBase 계정")
+	p.pillArt(668, 129, 448, true, func() string {
+		switch {
+		case p.Engine == nil:
 			return "테스트 환경 · 서버 연결 꺼짐"
+		case p.syncStatus.LoggedIn:
+			return "연결됨 · " + p.syncStatus.Email
+		default:
+			return "로그인 안 됨"
 		}
-		if p.syncStatus.LoggedIn {
-			return "● 연결됨 · " + p.syncStatus.Email
+	}, func() tone {
+		if p.Engine != nil && p.syncStatus.LoggedIn {
+			return toneSuccess
 		}
-		return "○ 로그인되지 않음"
+		return toneNone
 	})
-	p.label(labelX, 168, 124, "서버 주소")
-	server = p.edit(fieldX, 168, 716, fieldH, p.settings.PocketBaseURL)
-	p.label(labelX, 214, 124, "이메일")
-	email = p.edit(fieldX, 214, 716, fieldH, p.settings.PocketBaseEmail)
-	p.label(labelX, 260, 124, "비밀번호")
-	password := p.edit(fieldX, 260, 716, fieldH, "", co.ES_PASSWORD).cue("로그인할 때만 사용합니다")
-	login := p.button(fieldX, 312, 152, "로그인 및 동기화", true, func() {
+	p.label(labelX, 162, 124, "서버 주소")
+	server = p.edit(fieldX, 162, 716, fieldH, p.settings.PocketBaseURL)
+	p.label(labelX, 162+validationStep, 124, "이메일")
+	email = p.edit(fieldX, 162+validationStep, 716, fieldH, p.settings.PocketBaseEmail)
+	p.label(labelX, 162+2*validationStep, 124, "비밀번호")
+	password := p.edit(fieldX, 162+2*validationStep, 716, fieldH, "", co.ES_PASSWORD).cue("로그인할 때만 사용합니다")
+	// Secondary: the footer 저장 is the page's only primary action.
+	login := p.button(fieldX, 308, 152, "로그인 및 동기화", false, func() {
 		url, user, secret := server.value(), email.value(), password.text()
 		if url == "" || user == "" || secret == "" {
 			p.warn(ko("서버 주소, 이메일, 비밀번호를 모두 입력해 주세요."))
@@ -289,7 +311,7 @@ func (p *page) syncPreferences(personal, company *control) (server, email, auto,
 			return err
 		})
 	})
-	health := p.button(562, 312, 108, "연결 확인", false, func() {
+	health := p.button(fieldX+160, 308, 108, "연결 확인", false, func() {
 		url := server.value()
 		if url == "" {
 			p.warn(ko("서버 주소를 입력해 주세요."))
@@ -299,31 +321,36 @@ func (p *page) syncPreferences(personal, company *control) (server, email, auto,
 	})
 	var logout *control
 	p.right(func() {
-		logout = p.danger(1012, 312, 104, "로그아웃", func() {
+		logout = p.danger(1012, 308, 104, "로그아웃", func() {
 			password.set("")
 			p.syncAction("로그아웃 중…", "로그아웃했습니다.", false, func(context.Context) error { return p.Engine.Logout() })
 		})
 	})
 
-	p.card(248, 384, 888, 206)
-	p.title(268, 400, 400, "동기화 및 백업 복구")
-	auto = p.check(268, 434, 220, "자동 동기화 사용", p.settings.SyncEnabled)
+	// 동기화 및 백업: what runs in the background, live stats and manual actions.
+	p.card(248, 370, 888, 220)
+	p.cardHead(248, 370, 888, "동기화 및 백업", "자동 동기화 · 수동 백업 · 복구", syncScopeTip)
 	p.left(func() {
-		p.label(500, 430, 80, "S3 버킷")
-		bucket = p.edit(582, 430, 206, fieldH, p.settings.S3Bucket)
-		archive = p.check(810, 434, 302, "일지 저장 시 S3 버킷 자동 업로드", p.settings.AutoUploadS3)
+		auto = p.check(268, 412, 400, "업무 기록 백그라운드 자동 동기화", p.settings.SyncEnabled)
+		p.label(268, 448, 80, "S3 버킷")
+		bucket = p.edit(350, 448, 206, fieldH, p.settings.S3Bucket)
+		archive = p.check(268, 500, 400, "일지 저장 시 S3 버킷 자동 업로드", p.settings.AutoUploadS3)
+		for i, label := range []string{"마지막 동기화", "대기 변경", "상태"} {
+			p.text(700, 412+i*28, 104, 26, label, fontCaption, muted)
+		}
 	})
-	p.dynamic(268, 479, 848, 24, fontBody, labelInk, 0, func() string {
-		s := p.syncStatus
-		if s.LastError == syncengine.ErrPayloadTooLarge.Error() {
+	p.dynamic(812, 412, 304, 26, fontBody, labelInk, 0, func() string { return syncTime(p.syncStatus.LastSyncAt, "2006.01.02 15:04") })
+	p.dynamic(812, 440, 304, 26, fontBody, labelInk, 0, func() string { return fmt.Sprintf("%d건", p.syncStatus.PendingCount) })
+	p.dynamic(812, 468, 304, 26, fontBody, labelInk, 0, func() string {
+		if p.syncStatus.LastError == syncengine.ErrPayloadTooLarge.Error() {
 			return p.syncLabel() + " · " + FriendlyErrorKO("", syncengine.ErrPayloadTooLarge)
 		}
-		return fmt.Sprintf("마지막 동기화  %s     ·     대기 변경  %d건     ·     %s", syncTime(s.LastSyncAt, "2006.01.02 15:04"), s.PendingCount, p.syncLabel())
+		return p.syncLabel()
 	})
-	now := p.button(268, 516, 124, "지금 동기화", true, func() {
+	now := p.button(268, 536, 116, "지금 동기화", false, func() {
 		p.syncAction("동기화 중…", "동기화를 완료했습니다.", true, func(ctx context.Context) error { _, err := p.Engine.SyncNow(ctx); return err })
 	})
-	upload := p.button(402, 516, 142, "템플릿 업로드", false, func() {
+	upload := p.button(392, 536, 128, "템플릿 업로드", false, func() {
 		md, xlsx := personal.value(), company.value()
 		if md == "" && xlsx == "" {
 			p.warn(ko("업로드할 템플릿을 먼저 선택해 주세요."))
@@ -331,14 +358,14 @@ func (p *page) syncPreferences(personal, company *control) (server, email, auto,
 		}
 		p.syncAction("템플릿 업로드 중…", "템플릿을 서버에 반영했습니다.", false, func(ctx context.Context) error { return p.Engine.UploadLocalTemplates(ctx, md, xlsx) })
 	})
-	backup := p.button(554, 516, 146, "DB 백업 업로드", false, func() {
+	backup := p.button(528, 536, 136, "DB 백업 업로드", false, func() {
 		p.syncAction("백업 업로드 중…", "백업을 서버에 저장했습니다.", false, func(ctx context.Context) error {
 			return p.Engine.UploadDBBackup(ctx, filepath.Join(p.DataDir, "backups"))
 		})
 	})
 	var restore *control
 	p.right(func() {
-		restore = p.danger(932, 516, 184, "서버에서 전체 복구", func() {
+		restore = p.danger(932, 536, 184, "서버에서 전체 복구", func() {
 			if !p.confirm("이 PC의 업무 기록을 서버 데이터로 교체합니다. 동기화하지 않은 변경 내용은 사라집니다. 전체 복구를 진행할까요?") || !p.flush() {
 				return
 			}

@@ -38,7 +38,7 @@ func BuildWorkContext(date, rawNotes string, items []WorkItem, cfg PrivacyConfig
 	wc := WorkContext{Date: date, Notes: split.Safe}
 	var extra []string
 	for _, it := range items {
-		if cfg.IsPrivateLine(it.Title) {
+		if cfg.Split(it.Title).Removed > 0 {
 			split.Private = append(split.Private, it.Title, it.Note)
 			split.Removed++
 			continue

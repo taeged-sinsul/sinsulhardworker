@@ -871,7 +871,7 @@ function __shwWatchersEngine(e) {
                 if (extra.fetchDetail === true && item.url && !baseline) {
                     try {
                         checkUrl(item.url)
-                        const d = $http.send({ url: item.url, method: "GET", headers: headers, timeout: HTTP_TIMEOUT_SEC })
+                        const d = $http.send({ url: item.url, method: "GET", headers: originOf(item.url) === originOf(url) ? headers : {}, timeout: HTTP_TIMEOUT_SEC })
                         if (d.statusCode >= 200 && d.statusCode < 300) {
                             detailHtml = bodyText(d)
                             if (!item.excerpt) item.excerpt = stripHtml(detailHtml).substring(0, 500)

@@ -20,7 +20,7 @@ func TestPersonalWithholdsPrivateLines(t *testing.T) {
 			{Title: "코드 리뷰", Status: "pending", Note: "PR 12\n~ 팀장 피드백 불만"},
 		},
 		CarryOver:       []string{"문서 정리", "#private 치과"},
-		PreviousJournal: "# 어제\n- 테스트 작성\n~ 어제 비밀\n\n" + WithheldHeading + "\n\n- 지난 개인 메모\n\n## 내일\n- 배포",
+		PreviousJournal: AppendWithheld("# 어제\n- 테스트 작성\n~ 어제 비밀", []string{"- 지난 개인 메모"}) + "\n## 내일\n- 배포",
 	}
 	r, err := (Extractor{Client: m}).Personal(context.Background(), in)
 	if err != nil {
@@ -56,5 +56,23 @@ func TestPersonalWithoutPrivateLinesUnchanged(t *testing.T) {
 	r, err := (Extractor{Client: m}).Personal(context.Background(), PersonalInput{RawNotes: "그냥 메모"})
 	if err != nil || r.Markdown != "# 일지" {
 		t.Fatalf("%q %v", r.Markdown, err)
+	}
+}
+
+func TestPreviousJournalBoundaries(t *testing.T) {
+	cfg := DefaultPrivacyConfig()
+	for _, tc := range []struct{ name, text, want string }{
+		{"marked", AppendWithheld("first", []string{"## 3. next", "- [ ] hidden", "# one", withheldEnd, "hidden too"}) + "last", "first\n\nlast"},
+		{"legacy", "first\r\n" + WithheldHeading + "\r\n### child\r\n## 7. title\r\nhidden", "first"},
+		{"truncated", "first\n" + withheldStart + "\n## 3. next\nhidden", "first"},
+		{"nested", "first\n- ~ parent\n  - [ ] ---private---\n  hidden\n  - ---end---\n  child\nlast", "first\nlast"},
+		{"bullets", "first\n1. [✓] ---PRIVATE---\n- [ ] hidden\n* ---end---\nlast", "first\nlast"},
+		{"unterminated", "first\n- ---private---\n- ---private---\n- ---end---\nhidden", "first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SanitizePreviousJournal(tc.text, cfg); got != tc.want {
+				t.Fatalf("got %q", got)
+			}
+		})
 	}
 }

@@ -65,7 +65,7 @@ func TestSyncTransactions(t *testing.T) {
 	v, err := s.Settings()
 	check(t, err)
 	v.PersonalTemplatePath = "private"
-	v.StartWithWindows = false
+	v.StartWithWindows = true // non-default, local-only
 	v.PocketBaseURL = "test.local/_/"
 	check(t, s.SaveSettings(v))
 	check(t, s.SaveSecret("example", []byte{1}))
@@ -162,7 +162,7 @@ func TestRemoteRoundTrip(t *testing.T) {
 func TestRestoreAndConflict(t *testing.T) {
 	s := memoryStore(t)
 	day := "2026-03-05"
-	check(t, s.UpdateSettings(func(v *domain.AppSettings) { v.OutputRootDir = "local"; v.CloseToTray = false }))
+	check(t, s.UpdateSettings(func(v *domain.AppSettings) { v.OutputRootDir = "local"; v.CloseToTray = true }))
 	check(t, s.SaveSecret("sample", []byte{2}))
 	check(t, s.SaveDailyNote(domain.DailyNote{Date: day, RawText: "unsynced"}))
 	r := SyncRecord{domain.EntityDailyNote, day, 4, "", []byte(`{"raw_text":"remote","updated_at":10}`)}
@@ -186,7 +186,7 @@ func TestRestoreAndConflict(t *testing.T) {
 	check(t, err)
 	cursor, err = s.SyncCursor()
 	check(t, err)
-	if cursor != 9 || v.CloseToTray || v.OutputRootDir != "local" || note.RawText != "remote" || count(t, s, "SELECT count(*) FROM secrets") != 1 || count(t, s, "SELECT count(*) FROM sync_outbox") != 0 {
+	if cursor != 9 || !v.CloseToTray || v.OutputRootDir != "local" || note.RawText != "remote" || count(t, s, "SELECT count(*) FROM secrets") != 1 || count(t, s, "SELECT count(*) FROM sync_outbox") != 0 {
 		t.Fatal(v, note, cursor)
 	}
 	r.Revision = 5

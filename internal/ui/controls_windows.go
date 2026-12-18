@@ -26,27 +26,38 @@ const (
 	fieldH       = 34
 )
 
+// Spacing tokens in DIP.
+const (
+	cardPad        = 20          // inner padding of a card
+	rowStep        = 46          // distance between form rows
+	validationStep = fieldH + 18 // reserve a caption below validated inputs
+	cardGap        = 16          // vertical gap between cards
+	actionBarH     = 56          // sticky action bar above the footer
+)
+
 type rect struct{ x, y, w, h int }
 type span struct{ a, b int }
 
 type anchor uint8
 
 const (
-	anchorAuto  anchor = iota
-	anchorFill         // keep both distances to the box edges
-	anchorLeft         // fixed width, keep the distance to the left edge
-	anchorRight        // fixed width, keep the distance to the right edge
-	anchorProp         // scale with the columns
+	anchorAuto   anchor = iota
+	anchorFill          // keep both distances to the box edges
+	anchorLeft          // fixed width, keep the distance to the left edge
+	anchorRight         // fixed width, keep the distance to the right edge
+	anchorProp          // scale with the columns
+	anchorCenter        // fixed width, stay centred in the box
 )
 
 // item is anything placed on a page.
 type item struct {
 	rect
-	group    int
-	anchor   anchor
-	box      span // reference box for anchoring; zero means the column
-	stretchy bool // may grow taller
-	fixedW   bool
+	group     int
+	anchor    anchor
+	box       span // reference box for anchoring; zero means the column
+	stretchy  bool // may grow taller
+	fixedW    bool
+	visibleIf func() bool // extra condition to be shown, besides the group
 }
 
 type artKind uint8
@@ -55,7 +66,11 @@ const (
 	artText artKind = iota
 	artCard
 	artLine
-	artNote // wrapped caption
+	artNote  // wrapped caption
+	artBar   // sticky action bar with a top hairline
+	artPill  // toned status pill
+	artSteps // workflow stepper: done ✓ green, active blue, later muted
+	artPairs // key-value rows that skip empty values
 )
 
 type decoration struct {
@@ -63,9 +78,15 @@ type decoration struct {
 	kind   artKind
 	text   string
 	textFn func() string
+	tone   tone
+	toneFn func() tone
 	font   fontSpec
 	fg     int
+	fgFn   func() int // overrides fg, e.g. a toned save caption
 	flags  co.DT
+	labels []string           // stepper labels
+	step   func() int         // active stepper step from 1; past the end means all done
+	pairs  func() [][2]string // key-value rows
 }
 
 type ctlKind uint8
@@ -74,6 +95,8 @@ const (
 	ctlSecondary ctlKind = iota
 	ctlPrimary
 	ctlDanger
+	ctlGhost // borderless text button
+	ctlInfo  // blue info pill button, e.g. resuming a draft
 	ctlTab
 	ctlEdit
 	ctlList
@@ -99,6 +122,20 @@ type control struct {
 	imageList     uintptr
 	imageDpi      int
 	secret        *secretField
+	invalid       bool   // failed validation: red frame
+	invalidText   string // inline error caption below an invalid input
+	dirty         bool   // tab with unsaved edits: amber dot
+	tone          tone   // text tone of a static
+	bg            int    // background of a static; 0 is white
+	chip          bool   // static drawn as a toned pill sized to its text
+	chipW         int    // painted chip width in DIP
+	tip           bool   // registered with the tooltip window
+	submit        func() // Ctrl+Enter inside the control
+	busyFn        func() bool
+	ncols         int                            // list columns
+	columnTone    []int                          // list text color per column; 0 is the default
+	rowTint       func(row int) bool             // list rows painted with a pale accent tint
+	cellInk       func(row, col int) (int, bool) // list cell color (0: default) and bold
 }
 
 type page struct {
@@ -121,6 +158,10 @@ type page struct {
 	yb              int    // stretch line
 	anchor          anchor // override for items created next
 	box             span   // override for items created next
+	visibleIf       func() bool
+	onEdit          func(*control) // any input of the page changed
+	stamp           func() string  // painted after the notice chip
+	ready           bool           // the page is fully built
 }
 
 func (p *page) columns() []span {
@@ -140,7 +181,7 @@ func (p *page) column(x int) span {
 }
 
 func (p *page) newItem(r rect, fixedW, stretchy bool) item {
-	it := item{rect: r, group: p.group, anchor: p.anchor, box: p.box, fixedW: fixedW, stretchy: stretchy}
+	it := item{rect: r, group: p.group, anchor: p.anchor, box: p.box, fixedW: fixedW, stretchy: stretchy, visibleIf: p.visibleIf}
 	if it.anchor == anchorAuto {
 		it.anchor = anchorFill
 		if fixedW {
@@ -150,10 +191,25 @@ func (p *page) newItem(r rect, fixedW, stretchy bool) item {
 	return it
 }
 
+// fitDPI keeps fixed-width controls and text in proportion on work areas
+// smaller than the restored window. The last 20 DIP of height can come
+// from the stretchable rows alone. Popups retain their own monitor DPI.
+func (a *app) fitDPI() int {
+	r, _ := a.main.GetClientRect()
+	return max(1, min(a.main.GetDpiForWindow(), int(r.Right)*96/refW, int(r.Bottom)*96/(refH-20)))
+}
+
+func (a *app) mainDPI() int {
+	if a.layoutDPI > 0 {
+		return a.layoutDPI
+	}
+	return a.main.GetDpiForWindow()
+}
+
 // clientDIP is the main client area in DIP.
 func (a *app) clientDIP() (int, int, int) {
 	area, _ := a.main.GetClientRect()
-	dpi := a.main.GetDpiForWindow()
+	dpi := a.mainDPI()
 	return int(area.Right) * 96 / dpi, int(area.Bottom) * 96 / dpi, dpi
 }
 
@@ -198,6 +254,8 @@ func (p *page) locate(it item) rect {
 	}
 	A, B := m(box.a), m(box.b)
 	switch it.anchor {
+	case anchorCenter:
+		r.x = (A + B - r.w) / 2
 	case anchorProp:
 		x0 := m(r.x)
 		if !it.fixedW {
@@ -219,7 +277,7 @@ func (p *page) locate(it item) rect {
 	if yb == 0 {
 		yb = 600
 	}
-	if height >= refH {
+	if height >= refH-20 {
 		d := height - refH
 		switch {
 		case r.y >= yb || (!it.stretchy && r.y+r.h > yb):
@@ -237,56 +295,95 @@ func (p *page) locate(it item) rect {
 	return r
 }
 
-func (a *app) px(n int) int32 { return platform.Scale(int32(n), a.main.GetDpiForWindow()) }
+func (a *app) px(n int) int32 { return platform.Scale(int32(n), a.mainDPI()) }
 
 func (p *page) layout() {
 	_, _, dpi := p.clientDIP()
-	px := func(n int) int32 { return platform.Scale(int32(n), dpi) }
 	for _, c := range p.controls {
-		r := p.locate(c.item)
-		x, y, w, h := px(r.x), px(r.y), px(r.x+r.w)-px(r.x), px(r.y+r.h)-px(r.y)
-		switch {
-		case c.kind == ctlEdit && c.bare:
-		case c.kind == ctlEdit && c.multiline:
-			x, y, w, h = x+2, y+2, w-4, h-4
-		case c.kind == ctlEdit:
-			line := p.lineH + 2
-			x, w = x+1, w-2
-			y, h = y+(h-line)/2, line
-		case c.kind == ctlList:
-			x, y, w, h = x+1, y+1, w-2, h-2
+		p.place(c, dpi)
+	}
+}
+
+// textWidth is the width of s in the body font, in DIP.
+func (a *app) textWidth(s string) int {
+	if s == "" || a.font == 0 {
+		return 0
+	}
+	dc, err := a.main.GetDC()
+	if err != nil {
+		return 0
+	}
+	defer a.main.ReleaseDC(dc)
+	old, err := dc.SelectObjectFont(a.font)
+	if err != nil {
+		return 0
+	}
+	defer dc.SelectObjectFont(old)
+	size, err := dc.GetTextExtentPoint32(s)
+	if err != nil {
+		return 0
+	}
+	dpi := a.mainDPI()
+	return (int(size.Cx)*96 + dpi - 1) / dpi
+}
+
+// place moves one control to its current position.
+func (p *page) place(c *control, dpi int) {
+	px := func(n int) int32 { return platform.Scale(int32(n), dpi) }
+	r := p.locate(c.item)
+	x, y, w, h := px(r.x), px(r.y), px(r.x+r.w)-px(r.x), px(r.y+r.h)-px(r.y)
+	switch {
+	case c.kind == ctlEdit && c.bare:
+	case c.kind == ctlEdit && c.multiline:
+		x, y, w, h = x+2, y+2, w-4, h-4
+	case c.kind == ctlEdit:
+		line := p.lineH + 2
+		x, w = x+1, w-2
+		y, h = y+(h-line)/2, line
+	case c.kind == ctlList:
+		x, y, w, h = x+1, y+1, w-2, h-2
+	case c.chip:
+		// The pill frame and dot are painted by the window; the static
+		// holds the text inside it.
+		c.chipW = min(p.textWidth(c.text())+36, r.w)
+		x, y, w, h = x+px(24), y+px(4), px(r.x+c.chipW-12)-px(r.x+24), h-px(8)
+	}
+	c.MoveWindow(win.POINT{X: x, Y: y}, win.SIZE{Cx: max(w, 1), Cy: max(h, 1)}, true)
+	font := p.font
+	if c.icon && c.kind == ctlStatic {
+		if f := p.fontFor(fontGlyph, dpi); f != 0 {
+			font = f
 		}
-		c.MoveWindow(win.POINT{X: x, Y: y}, win.SIZE{Cx: max(w, 1), Cy: max(h, 1)}, true)
-		send(c.HWND, co.WM_SETFONT, uintptr(p.font), 1)
-		switch c.kind {
-		case ctlEdit:
-			if c.multiline {
-				c.formatRect(dpi)
-				c.syncScroll(p.lineH)
-			} else {
-				m := uintptr(px(8) - 1)
-				send(c.HWND, co.EM_SETMARGINS, 3, m|m<<16)
-			}
-		case ctlCombo:
-			// Match the selection field to the input height.
-			send(c.HWND, co.CB_SETITEMHEIGHT, ^uintptr(0), uintptr(h-px(6)))
-			send(c.HWND, co.CB_SETITEMHEIGHT, 0, uintptr(px(28)))
-		case ctlList:
-			c.rowHeight(dpi)
-			for i, width := range c.columns {
-				if width != 0 {
-					send(c.HWND, co.LVM_SETCOLUMNWIDTH, uintptr(i), uintptr(px(width)))
-				}
-			}
-			c.fitColumns()
+	}
+	send(c.HWND, co.WM_SETFONT, uintptr(font), 1)
+	switch c.kind {
+	case ctlEdit:
+		if c.multiline {
+			c.formatRect(dpi)
+			c.syncScroll(p.lineH, dpi)
+		} else {
+			m := uintptr(px(8) - 1)
+			send(c.HWND, co.EM_SETMARGINS, 3, m|m<<16)
 		}
+	case ctlCombo:
+		// Match the selection field to the input height.
+		send(c.HWND, co.CB_SETITEMHEIGHT, ^uintptr(0), uintptr(h-px(6)))
+		send(c.HWND, co.CB_SETITEMHEIGHT, 0, uintptr(px(28)))
+	case ctlList:
+		c.rowHeight(dpi)
+		for i, width := range c.columns {
+			if width != 0 {
+				send(c.HWND, co.LVM_SETCOLUMNWIDTH, uintptr(i), uintptr(px(width)))
+			}
+		}
+		c.fitColumns()
 	}
 }
 
 func (p *page) show(group int) {
 	p.active = group
 	for _, c := range p.controls {
-		if c.group == 0 || c.group == group {
+		if p.shown(c.item) {
 			c.ShowWindow(co.SW_SHOWNA)
 		} else {
 			c.ShowWindow(co.SW_HIDE)
@@ -295,7 +392,33 @@ func (p *page) show(group int) {
 	p.main.InvalidateRect(nil, false)
 }
 
+// reshow re-evaluates visibleIf conditions on the active group. A page that
+// is not on screen keeps its controls hidden.
+func (p *page) reshow() {
+	if p.pages[p.tab] == p {
+		p.show(p.active)
+	}
+}
+
 func (p *page) visible(group int) bool { return group == 0 || group == p.active }
+
+// shown reports whether an item is visible: its group is active and its
+// visibleIf condition, if any, holds.
+func (p *page) shown(it item) bool {
+	return p.visible(it.group) && (it.visibleIf == nil || it.visibleIf())
+}
+
+// when runs fn with a visibility condition for the items it creates. Nested
+// conditions must all hold.
+func (p *page) when(cond func() bool, fn func()) {
+	old := p.visibleIf
+	p.visibleIf = cond
+	if old != nil {
+		p.visibleIf = func() bool { return old() && cond() }
+	}
+	fn()
+	p.visibleIf = old
+}
 
 // Decorations.
 func (p *page) card(x, y, w, h int) {
@@ -327,6 +450,52 @@ func (p *page) caption(x, y, w, h int, s string) {
 func (p *page) dynamic(x, y, w, h int, f fontSpec, fg int, flags co.DT, fn func() string) {
 	d := p.text(x, y, w, h, "", f, fg)
 	d.textFn, d.flags = fn, flags
+}
+
+// toned is dynamic text whose color carries meaning, such as a save state.
+func (p *page) toned(x, y, w, h int, f fontSpec, flags co.DT, text func() string, fg func() int) {
+	d := p.text(x, y, w, h, "", f, muted)
+	d.textFn, d.fgFn, d.flags = text, fg, flags
+}
+
+// stepper paints a workflow such as ① 메모 → ② 검토 → ③ 저장.
+func (p *page) stepper(x, y, w int, labels []string, active func() int) {
+	p.art = append(p.art, decoration{item: p.newItem(rect{x, y, w, 34}, false, false), kind: artSteps, labels: labels, step: active})
+}
+
+// pairs paints key-value rows 24 DIP apart and skips empty values.
+func (p *page) pairs(x, y, w, h int, rows func() [][2]string) {
+	p.art = append(p.art, decoration{item: p.newItem(rect{x, y, w, h}, false, false), kind: artPairs, pairs: rows})
+}
+
+// pillArt is a toned status pill, sized to its text inside x..x+w. A right
+// pill keeps its right edge at x+w.
+func (p *page) pillArt(x, y, w int, right bool, text func() string, t func() tone) {
+	d := decoration{item: p.newItem(rect{x, y, w, 24}, false, false), kind: artPill, textFn: text, toneFn: t}
+	if right {
+		d.flags = co.DT_RIGHT
+	}
+	p.art = append(p.art, d)
+}
+
+// bar is the sticky action bar at the bottom of the content area.
+func (p *page) bar() {
+	p.art = append(p.art, decoration{item: p.newItem(rect{sidebarW, refH - footerH - actionBarH, refW - sidebarW, actionBarH}, false, false), kind: artBar})
+}
+
+// cardHead draws a card title with an optional short right-aligned hint
+// (at most 40 characters) and an optional ⓘ tooltip at the right edge.
+// x and w are the card's.
+func (p *page) cardHead(x, y, w int, title, hint, tip string) {
+	p.title(x+cardPad, y+14, 400, title)
+	right := x + w - cardPad
+	if tip != "" {
+		p.right(func() { p.info(right-18, y+14, tip) })
+		right -= 24
+	}
+	if hint != "" {
+		p.dynamic(right-420, y+14, 420, 22, fontCaption, muted, co.DT_RIGHT, func() string { return hint })
+	}
 }
 
 // with runs fn with a temporary anchor and box for the items it creates.
@@ -371,10 +540,44 @@ func (p *page) button(x, y, w int, title string, primary bool, click func()) *co
 func (p *page) danger(x, y, w int, title string, click func()) *control {
 	return p.buttonKind(x, y, w, title, ctlDanger, click)
 }
+
+// ghost is a borderless text button for low-emphasis actions such as 취소.
+func (p *page) ghost(x, y, w int, title string, click func()) *control {
+	return p.buttonKind(x, y, w, title, ctlGhost, click)
+}
 func (p *page) iconButton(x, y, w int, glyph string, click func()) *control {
 	c := p.buttonKind(x, y, w, glyph, ctlSecondary, click)
 	c.icon = true
 	return c
+}
+
+// ghostIcon is a borderless Segoe icon button, such as a header refresh.
+func (p *page) ghostIcon(x, y, w int, glyph string, click func()) *control {
+	c := p.buttonKind(x, y, w, glyph, ctlGhost, click)
+	c.icon = true
+	return c
+}
+
+// infoButton is a blue pill that leads back to work in progress.
+func (p *page) infoButton(x, y, w int, title string, click func()) *control {
+	return p.buttonKind(x, y, w, title, ctlInfo, click)
+}
+
+// setKind changes the emphasis of a button, e.g. promoting 폴더 열기 to
+// primary once a report is saved.
+func (c *control) setKind(k ctlKind) {
+	if c.kind != k {
+		c.kind = k
+		c.InvalidateRect(nil, false)
+	}
+}
+
+// openSettings shows one settings sub-tab, such as groupLinks for Flow.
+func (a *app) openSettings(group int) {
+	a.navigate(settingsTab)
+	if p := a.pages[settingsTab]; p != nil && a.tab == settingsTab && p.selectGroup != nil {
+		p.selectGroup(group - 1)
+	}
 }
 func (p *page) tabButton(x, y, w int, title string, click func()) *control {
 	c := p.child("BUTTON", title, co.WS(co.BS_OWNERDRAW), 0, p.newItem(rect{x, y, w, 36}, true, false), ctlTab)
@@ -468,7 +671,7 @@ func (c *control) set(v string) {
 		c.InvalidateRect(nil, false)
 	}
 	if c.multiline && hoverApp != nil {
-		c.syncScroll(hoverApp.lineH)
+		c.syncScroll(hoverApp.lineH, hoverApp.mainDPI())
 	}
 }
 
@@ -479,13 +682,8 @@ func send(h win.HWND, msg co.WM, wp, lp uintptr) uintptr {
 }
 
 func (a *app) dispatch(msg *win.MSG) {
-	if msg.Msg == co.WM_KEYDOWN && msg.WParam == 'A' {
-		if down, _ := win.GetKeyState(co.VK_CONTROL); down {
-			if cls, _ := msg.HWnd.GetClassName(); strings.EqualFold(cls, "Edit") {
-				send(msg.HWnd, co.EM_SETSEL, 0, ^uintptr(0))
-				return
-			}
-		}
+	if msg.Msg == co.WM_KEYDOWN && a.shortcut(msg) {
+		return
 	}
 	if msg.Msg == co.WM_KEYDOWN && msg.WParam == 9 && a.main.IsDialogMessage(msg) {
 		return
@@ -494,6 +692,136 @@ func (a *app) dispatch(msg *win.MSG) {
 	win.DispatchMessage(msg)
 }
 
+// shortcut handles keyboard shortcuts of the main window and reports whether
+// the key was consumed: Ctrl+A selects all text in an edit, Ctrl+Enter
+// submits an input with a submit action, Ctrl+S saves the settings page and
+// Esc dismisses the active toast.
+func (a *app) shortcut(msg *win.MSG) bool {
+	inMain := msg.HWnd == a.main || a.byHandle[msg.HWnd] != nil
+	ctrl, _ := win.GetKeyState(co.VK_CONTROL)
+	switch {
+	case msg.WParam == win.WPARAM(co.VK_RETURN) && ctrl:
+		if c := a.byHandle[msg.HWnd]; c != nil && c.submit != nil {
+			c.submit()
+			return true
+		}
+	case msg.WParam == 'A' && ctrl:
+		if cls, _ := msg.HWnd.GetClassName(); strings.EqualFold(cls, "Edit") {
+			send(msg.HWnd, co.EM_SETSEL, 0, ^uintptr(0))
+			return true
+		}
+	case msg.WParam == 'S' && ctrl && inMain && a.tab == settingsTab:
+		if p := a.pages[settingsTab]; p != nil && p.saveForm != nil {
+			p.saveForm()
+			return true
+		}
+	case msg.WParam == win.WPARAM(co.VK_ESCAPE) && a.toastVisible():
+		a.hideToast()
+		return true
+	}
+	return false
+}
+
 func (p *page) statusText(x, y, w int) *control {
-	return p.child("STATIC", "", co.WS(co.SS_CENTERIMAGE|co.SS_NOPREFIX), 0, p.newItem(rect{x, y, w, fieldH}, true, false), ctlStatic)
+	return p.child("STATIC", "", co.WS(co.SS_CENTERIMAGE|co.SS_NOPREFIX|co.SS_ENDELLIPSIS), 0, p.newItem(rect{x, y, w, fieldH}, true, false), ctlStatic)
+}
+
+// chip is a status static drawn as a toned pill that fits its text, at most
+// w DIP wide. Set its text with setChip.
+func (p *page) chip(x, y, w int) *control {
+	c := p.child("STATIC", "", co.WS(co.SS_CENTERIMAGE|co.SS_NOPREFIX|co.SS_ENDELLIPSIS), 0, p.newItem(rect{x, y, w, 28}, true, false), ctlStatic)
+	c.chip = true
+	return c
+}
+
+// setTone sets the text and tone of a static.
+func (c *control) setTone(text string, t tone) {
+	c.tone = t
+	if c.chip {
+		c.bg = t.style().fill
+	}
+	c.set(text)
+	c.InvalidateRect(nil, true)
+}
+
+// setChip updates a chip and resizes its pill to the new text.
+func (p *page) setChip(c *control, text string, t tone) {
+	c.setTone(text, t)
+	_, _, dpi := p.clientDIP()
+	p.place(c, dpi)
+	p.main.InvalidateRect(nil, false)
+}
+
+// Tooltip constants of comctl32.
+const (
+	ttsAlwaysTip      = 0x01
+	ttsNoPrefix       = 0x02
+	ttfIdIsHwnd       = 0x01
+	ttfSubclass       = 0x10
+	ttmSetDelayTime   = co.WM_USER + 3
+	ttmSetMaxTipWidth = co.WM_USER + 24
+	ttmAddTool        = co.WM_USER + 50 // TTM_ADDTOOLW
+	ttmDelTool        = co.WM_USER + 51 // TTM_DELTOOLW
+	ssNotify          = 0x0100
+)
+
+// TOOLINFOW without lpReserved, accepted by every comctl32 version.
+type toolInfo struct {
+	size, flags uint32
+	hwnd        win.HWND
+	id          uintptr
+	rect        win.RECT
+	instance    win.HINSTANCE
+	text        *uint16
+	lParam      uintptr
+}
+
+// tooltipWindow creates the shared tooltip window on first use. It returns 0
+// when tooltips are unavailable, which only loses the hover text.
+func (a *app) tooltipWindow() win.HWND {
+	if a.tooltip != 0 || a.tooltipFailed {
+		return a.tooltip
+	}
+	_ = win.InitCommonControlsEx(co.ICC_BAR_CLASSES)
+	w, err := win.CreateWindowEx(co.WS_EX_TOPMOST, win.ClassNameStr("tooltips_class32"), "", co.WS_POPUP|co.WS(ttsAlwaysTip|ttsNoPrefix),
+		win.POINT{}, win.SIZE{}, a.main, 0, a.instance, 0)
+	if err != nil {
+		a.tooltipFailed = true
+		return 0
+	}
+	a.tooltip = w
+	send(w, ttmSetMaxTipWidth, 0, uintptr(a.px(360)))
+	send(w, ttmSetDelayTime, 2, 20000) // TTDT_AUTOPOP
+	send(w, ttmSetDelayTime, 3, 250)   // TTDT_INITIAL
+	return w
+}
+
+// info places a compact ⓘ icon that shows tip on hover, moving explanations
+// out of the page into a tooltip.
+func (p *page) info(x, y int, tip string) *control {
+	glyph := "ⓘ"
+	if p.fontFor(fontGlyph, p.mainDPI()) != 0 {
+		glyph = "\ue946"
+	}
+	c := p.child("STATIC", glyph, co.WS(co.SS_CENTER|co.SS_CENTERIMAGE|co.SS_NOPREFIX|ssNotify), 0, p.newItem(rect{x, y, 18, 22}, true, false), ctlStatic)
+	c.icon = true
+	if tt := p.tooltipWindow(); tt != 0 {
+		text, _ := windows.UTF16PtrFromString(tip)
+		ti := toolInfo{flags: ttfIdIsHwnd | ttfSubclass, hwnd: p.main, id: uintptr(c.HWND), instance: p.instance, text: text}
+		ti.size = uint32(unsafe.Sizeof(ti))
+		c.tip = send(tt, ttmAddTool, 0, uintptr(unsafe.Pointer(&ti))) != 0
+		runtime.KeepAlive(text)
+	}
+	return c
+}
+
+// untip removes a control from the tooltip window before it is destroyed.
+func (a *app) untip(c *control) {
+	if !c.tip || a.tooltip == 0 {
+		return
+	}
+	ti := toolInfo{hwnd: a.main, id: uintptr(c.HWND)}
+	ti.size = uint32(unsafe.Sizeof(ti))
+	send(a.tooltip, ttmDelTool, 0, uintptr(unsafe.Pointer(&ti)))
+	c.tip = false
 }

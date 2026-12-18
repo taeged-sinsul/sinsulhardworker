@@ -2,11 +2,15 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"sinsulhardworker/internal/domain"
 	syncengine "sinsulhardworker/internal/sync"
@@ -87,6 +91,7 @@ func TestUnsavedSettingsIgnoresNormalizedDefaults(t *testing.T) {
 		"output folder":     func(f *settingsForm) { f.OutputRootDir = filepath.Join(dir, "elsewhere") },
 		"tray":              func(f *settingsForm) { f.TrayIcon = !f.TrayIcon },
 		"startup":           func(f *settingsForm) { f.StartWithWindows = !f.StartWithWindows },
+		"close to tray":     func(f *settingsForm) { f.CloseToTray = !f.CloseToTray },
 	} {
 		form := shownForm(legacy)
 		edit(&form)
@@ -150,7 +155,7 @@ func TestImportTemplatesOrClearMissingPersonal(t *testing.T) {
 	if err != nil || asked != 2 || form[0] != "" || form[1] != company {
 		t.Fatal("accepted", err, asked, form)
 	}
-	if managed.paths[0] != "" || !managed.changed || filepath.Dir(managed.paths[1]) != filepath.Join(dataDir, "templates") ||
+	if managed.paths[0] != "" || managed.changed != [2]bool{false, true} || filepath.Dir(managed.paths[1]) != filepath.Join(dataDir, "templates") ||
 		!strings.HasPrefix(filepath.Base(managed.paths[1]), syncengine.CompanyTemplate+"-") {
 		t.Fatal("company template not imported", managed)
 	}
@@ -183,7 +188,186 @@ func TestImportTemplatesOrClearMissingPersonal(t *testing.T) {
 }
 
 func TestSettingsMessagesKO(t *testing.T) {
-	for _, s := range []string{personalTemplateMissingAsk, companyTemplateMissing, settingsSaveBusy, settingsSaveUpdating, settingsUnsavedAsk, templateUnsavedHint, templateUnsavedSuffix} {
+	for _, s := range []string{personalTemplateMissingAsk, companyTemplateMissing, settingsSaveBusy, settingsSaveUpdating, settingsUnsavedAsk, templateUnsavedHint, templateUnsavedSuffix,
+		templateCopyHint, backupTip, apiKeyTip, apiKeyPrivacy, flowTip, syncScopeTip, saveFailedChip, leaveAskTitle, leaveAskBody, leaveSaveKO, leaveDiscardKO,
+		fmt.Sprintf(settingsDirtyKO, 3), fmt.Sprintf(savedStampKO, "09:30")} {
 		assertKorean(t, s)
+	}
+	// Startup texts name Windows, the only Latin word they may use.
+	for _, s := range []string{startupLabel, startupTip} {
+		if !strings.Contains(s, "트레이") {
+			t.Errorf("startup text %q does not mention the tray", s)
+		}
+		assertKorean(t, strings.ReplaceAll(s, "Windows", ""))
+	}
+	// Hints stay short enough for a card title row.
+	for _, s := range []string{templateCopyHint} {
+		if n := utf8.RuneCountInString(s); n > 40 {
+			t.Errorf("hint %q has %d characters", s, n)
+		}
+	}
+	// The template note discloses both the local copy and the automatic
+	// upload, which also runs while background sync is paused.
+	for _, want := range []string{"사본", "원본", "로그인", "자동으로 업로드", "자동 동기화를 꺼 두어도"} {
+		if !strings.Contains(templateCopyNote, want) {
+			t.Errorf("templateCopyNote lacks %q", want)
+		}
+	}
+}
+
+func TestDiffFieldsAndGroups(t *testing.T) {
+	saved := domain.Defaults()
+	saved.OutputRootDir = filepath.Join(t.TempDir(), "out")
+	form := shownForm(saved)
+	if got := diffFields(form, saved, testProviders); len(got) != 0 {
+		t.Fatal("untouched form has changes", got)
+	}
+	// Whitespace and normalized defaults are not changes.
+	form.AuthorName = " " + saved.AuthorName + " "
+	form.UpdateRepository = ""
+	if got := diffFields(form, saved, testProviders); len(got) != 0 {
+		t.Fatal("normalized values reported", got)
+	}
+	form.AuthorName, form.HireDate = "김철수", "2024-03-02"
+	form.FlowMode, form.S3Bucket = domain.FlowDisabled, "other-bucket"
+	form.SecretEdits = true
+	got := diffFields(form, saved, testProviders)
+	want := []string{"AuthorName", "HireDate", "S3Bucket", "FlowMode", "SecretEdits"}
+	if !slices.Equal(got, want) {
+		t.Fatal(got)
+	}
+	groups := map[int]int{}
+	for _, f := range got {
+		groups[settingsFieldGroup(f)]++
+	}
+	if groups[groupTemplate] != 2 || groups[groupSync] != 1 || groups[groupLinks] != 1 || groups[0] != 1 {
+		t.Fatal("groups", groups)
+	}
+	// Every form field except SecretEdits belongs to a sub-tab.
+	typ := reflect.TypeOf(settingsForm{})
+	for i := range typ.NumField() {
+		name := typ.Field(i).Name
+		if g := settingsFieldGroup(name); (g == 0) != (name == "SecretEdits") || g > groupUpdate {
+			t.Errorf("%s in group %d", name, g)
+		}
+	}
+	if unsavedSettings(form, saved, testProviders) != (len(got) > 0) {
+		t.Fatal("diffFields disagrees with unsavedSettings")
+	}
+	// Login startup always launches into the tray, so the form has no
+	// separate choice for it and a saved value never marks the page dirty.
+	if _, ok := typ.FieldByName("StartHiddenInTray"); ok {
+		t.Fatal("StartHiddenInTray is a form field")
+	}
+	quiet := saved
+	quiet.StartHiddenInTray = !quiet.StartHiddenInTray
+	if got := diffFields(shownForm(saved), quiet, testProviders); len(got) != 0 {
+		t.Fatal("StartHiddenInTray reported", got)
+	}
+	// Close to tray is off by default and turning it on is an 일반 change.
+	if saved.CloseToTray || saved.StartWithWindows {
+		t.Fatal("tray close or startup on by default", saved)
+	}
+	form = shownForm(saved)
+	form.CloseToTray = true
+	got = diffFields(form, saved, testProviders)
+	if !slices.Equal(got, []string{"CloseToTray"}) || settingsFieldGroup(got[0]) != groupGeneral || !unsavedSettings(form, saved, testProviders) {
+		t.Fatal("close to tray", got)
+	}
+	enabled := saved
+	enabled.CloseToTray = true
+	if got := diffFields(form, enabled, testProviders); len(got) != 0 {
+		t.Fatal("saved close to tray still dirty", got)
+	}
+}
+
+func TestValidateSettings(t *testing.T) {
+	valid := shownForm(domain.Defaults())
+	valid.OutputRootDir = filepath.Join(t.TempDir(), "out")
+	valid.S3Bucket, valid.CompanyFilenamePattern, valid.HireDate = "shw-archive", "{author}_{yymmdd}.xlsx", "2024-03-02"
+	if bad := validateSettings(valid); bad != nil {
+		t.Fatal(bad)
+	}
+	for _, tc := range []struct {
+		field string
+		edit  func(*settingsForm)
+	}{
+		{"OutputRootDir", func(f *settingsForm) { f.OutputRootDir = "업무일지" }},
+		{"CompanyFilenamePattern", func(f *settingsForm) { f.CompanyFilenamePattern = "보고.xls" }},
+		{"CompanyFilenamePattern", func(f *settingsForm) { f.CompanyFilenamePattern = "a/b.xlsx" }},
+		{"AuthorName", func(f *settingsForm) { f.AuthorName = `홍\길동` }},
+		{"HireDate", func(f *settingsForm) { f.HireDate = "2024/03/02" }},
+		{"S3Bucket", func(f *settingsForm) { f.S3Bucket = "-Bad" }},
+		{"S3Bucket", func(f *settingsForm) { f.S3Bucket = "ab" }},
+	} {
+		f := valid
+		tc.edit(&f)
+		bad := validateSettings(f)
+		if bad == nil || bad.Field != tc.field {
+			t.Errorf("%s: got %v", tc.field, bad)
+			continue
+		}
+		assertKorean(t, bad.Msg)
+		if bad.Error() != bad.Msg || invalidShort(bad.Field) == "" || settingsFieldGroup(bad.Field) == 0 {
+			t.Errorf("%s: incomplete report", tc.field)
+		}
+	}
+	// The first invalid value in form order wins: 일반 before 동기화.
+	f := valid
+	f.OutputRootDir, f.S3Bucket = "", ""
+	if bad := validateSettings(f); bad == nil || bad.Field != "OutputRootDir" {
+		t.Fatal("order", bad)
+	}
+	// An empty hire date is allowed.
+	f = valid
+	f.HireDate = ""
+	if bad := validateSettings(f); bad != nil {
+		t.Fatal(bad)
+	}
+}
+
+func TestManagedTemplateUploadsPerKind(t *testing.T) {
+	const md, xlsx = "personal.md", "company.xlsx"
+	if got := (managedTemplates{}).uploads(md, xlsx); got != nil {
+		t.Fatal("unchanged templates uploaded", got)
+	}
+	if got := (managedTemplates{paths: [2]string{md, xlsx}, changed: [2]bool{false, true}}).uploads(md, xlsx); got == nil || *got != [2]string{"", xlsx} {
+		t.Fatal("company only", got)
+	}
+	if got := (managedTemplates{paths: [2]string{md, xlsx}, changed: [2]bool{true, false}}).uploads(md, xlsx); got == nil || *got != [2]string{md, ""} {
+		t.Fatal("personal only", got)
+	}
+	if got := (managedTemplates{paths: [2]string{md, xlsx}, changed: [2]bool{true, true}}).uploads(md, xlsx); got == nil || *got != [2]string{md, xlsx} {
+		t.Fatal("both", got)
+	}
+
+	// Importing a new company template next to an unchanged personal one
+	// reports only the company copy as changed.
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	personal := filepath.Join(dir, "개인.md")
+	company := filepath.Join(dir, "회사.xlsx")
+	for path, data := range map[string]string{personal: "# 개인\n", company: "company v1"} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := importTemplates(dataDir, personal, company)
+	if err != nil || first.changed != [2]bool{true, true} {
+		t.Fatal(first.changed, err)
+	}
+	other := filepath.Join(dir, "새 회사.xlsx")
+	if err := os.WriteFile(other, []byte("company v2"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second, err := importTemplates(dataDir, first.paths[0], other)
+	if err != nil || second.changed != [2]bool{false, true} || second.paths[0] != first.paths[0] {
+		t.Fatal(second, err)
+	}
+	if got := second.uploads(second.paths[0], "pulled.xlsx"); got != nil {
+		t.Fatal("concurrent pull uploaded", got)
+	}
+	if got := second.uploads(second.paths[0], second.paths[1]); got == nil || got[0] != "" || got[1] != second.paths[1] {
+		t.Fatal("upload set", got)
 	}
 }

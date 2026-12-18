@@ -21,7 +21,7 @@ On Linux run the same tests and generation with `CGO_ENABLED=0` exported. Set `G
 
 ## Startup and storage
 
-The first normal launch enables login startup in the current user's Run key unless Windows Startup Apps has disabled it. The default command includes `--tray`. To change this, use General settings or run `--startup off` or `--startup on`. Click the tray icon to restore the window. Right-click and choose 종료 to exit.
+Login startup and close to tray are off by default. A normal launch opens the main window, and closing it exits the app. Turn on 설정 → 일반 → "Windows 시작 시 트레이로 자동 실행", or run `--startup on`, to write `"<path to exe>" --tray` to the current user's Run key; `--startup off` removes it. A login launch always starts silently in the tray, even when the tray icon or close to tray is off. Click the tray icon to restore the window. Right-click and choose 종료 to exit. Settings saved by earlier versions are kept, and an enabled entry from an earlier version gains `--tray` on the next launch unless Windows Startup Apps has disabled it.
 
 The database is `%APPDATA%\SinsulHardWorker\data\work.db`. Daily snapshots in the adjacent `backups` folder retain seven days. If no database exists there yet, the first normal launch copies a Phase 0 database from `%LOCALAPPDATA%\SinsulHardWorker\data\work.db` or `%LOCALAPPDATA%\SinsulHardWorker\work.db` and upgrades the copy to schema v4. The old file stays in place. If the copy fails, the app reports the old file's path; rename that file to start with a new database.
 
@@ -37,7 +37,7 @@ Open 설정 → 동기화, check the server address and sign in. Use a server yo
 
 On sign-in, an empty database restores the server snapshot. Existing records sync through a persistent queue. Automatic sync is enabled by default. Save changes to the checkbox to pause or resume background sync. OpenAI, Gemini and personal Flow key changes saved while signed in are sent to the server even when automatic sync is paused.
 
-Template and database backup uploads are manual. The backup excludes saved credentials. 서버에서 전체 복구 replaces local records, including pending edits, with the current server records. It does not download a database backup. See [server setup](server/pocketbase/README.md) for deployment details.
+Saving newly imported or modified templates while signed in uploads them automatically, even when background sync is paused. Database backup uploads remain manual. The backup excludes saved credentials. 서버에서 전체 복구 replaces local records, including pending edits, with the current server records. It does not download a database backup. See [server setup](server/pocketbase/README.md) for deployment details.
 
 ## Signals, files and Flow
 
@@ -51,7 +51,7 @@ In 설정 → 동기화, automatic S3 archiving is on by default for signed-in u
 
 ## Daily reports
 
-Choose a company workbook in Settings → Templates. The default mapping expects the 일일업무보고 sheet, with rows 6–13 for today, 16–20 for tomorrow, 23–26 for issues, and A29 for miscellaneous notes. Use the template inspector to check dropdowns and layout. The personal Markdown template is optional.
+Choose a company workbook in Settings → Templates. The default mapping expects the 일일업무보고 sheet, with rows 6–13 for today, 16–20 for tomorrow, 23–26 for issues, and A29 for miscellaneous notes. Use the template inspector to check dropdowns and layout. The personal Markdown template is optional. Saving a newly imported or modified template while signed in automatically uploads it to PocketBase, even with background sync paused.
 
 Choose 일지 작성 to generate a new draft. Use 초안 계속 편집 to return to the current in-memory draft. Save writes the Markdown, workbook and JSON sidecar under the configured output root, which defaults to the data directory's `reports` folder. Existing reports receive a shared collision suffix. History previews the journal and links to the export directory.
 
@@ -60,6 +60,12 @@ In Settings → AI, select OpenAI (GPT 6.1 Terra, medium) or Gemini (Gemini 4 Hy
 ## Updates and verification
 
 New installations check `taeged-sinsul/sinsulhardworker` for updates by default. You can change the GitHub repository in settings. Signed updates require a trusted base64 Ed25519 public key embedded at build time with `-X main.updatePublicKey=...`. The release workflow reads the repository variable `RELEASE_SIGNING_PUBLIC_KEY` and signs with the matching secret `RELEASE_SIGNING_PRIVATE_KEY`. Builds without a public key cannot install updates.
+
+### Pre-release checklist
+
+1. Install Go 1.27.5 or later and Node.js 22. From the repository root run `powershell.exe -NoProfile -File scripts/check.ps1`. If Go or Node.js is absent from PATH, pass the executable paths with `-Go` and `-Node`. The script runs uncached Go tests and vet with CGO disabled, then the PocketBase hook tests. Fix any failure before proceeding.
+2. Generate resources and build the Windows executable using the commands above with the intended version. Run the desktop checks below.
+3. Verify the release signing key configuration and version. Run CI manually if desired. Push a `v*` tag only when ready to release. The release workflow repeats the Windows and hook checks before building.
 
 Run these checks on an interactive desktop. Leave the foreground window unchanged while alarms appear.
 

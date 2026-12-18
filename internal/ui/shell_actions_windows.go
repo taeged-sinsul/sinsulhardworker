@@ -82,7 +82,7 @@ func (a *app) finishSignal(i domain.WorkItem, status string) {
 		}
 		return func() {
 			if err != nil {
-				a.message(friendlyErrorKO("시그널 처리 결과를 기록하지 못했습니다.", err))
+				a.fault(step("시그널 처리 결과를 기록하지 못했습니다.", err))
 			}
 			if a.tab == linksTab {
 				a.pages[linksTab].refresh()

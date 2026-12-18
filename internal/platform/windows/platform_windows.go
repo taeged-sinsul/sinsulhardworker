@@ -11,7 +11,9 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-type Startup struct{ ShowWindow bool }
+// Startup manages the app-owned Run value. Login startup always launches
+// hidden in the tray.
+type Startup struct{}
 
 const (
 	startupName = "SinsulHardWorker"
@@ -38,6 +40,31 @@ func (Startup) Approved() (bool, error) {
 	return approved(data), nil
 }
 
+// Command returns the app-owned Run value, empty when missing, and this
+// executable's path.
+func (Startup) Command() (value, exe string, err error) {
+	exe, err = os.Executable()
+	if err != nil {
+		return "", "", err
+	}
+	k, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", exe, nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	defer k.Close()
+	value, _, err = k.GetStringValue(startupName)
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", exe, nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return value, exe, nil
+}
+
 func (s Startup) Enabled() (bool, error) {
 	k, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE)
 	if errors.Is(err, registry.ErrNotExist) {
@@ -57,7 +84,7 @@ func (s Startup) Enabled() (bool, error) {
 	return s.Approved()
 }
 
-func (s Startup) SetEnabled(enabled bool) error {
+func (Startup) SetEnabled(enabled bool) error {
 	key, _, err := registry.CreateKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
 	if err != nil {
 		return err
@@ -75,11 +102,7 @@ func (s Startup) SetEnabled(enabled bool) error {
 	if err != nil {
 		return err
 	}
-	command := `"` + exe + `"`
-	if !s.ShowWindow {
-		command += " --tray"
-	}
-	return key.SetStringValue(name, command)
+	return key.SetStringValue(name, StartupCommand(exe))
 }
 
 func SingleInstance(name string) (release func(), err error) {

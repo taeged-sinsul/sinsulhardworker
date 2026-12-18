@@ -4,9 +4,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"sinsulhardworker/internal/domain"
 	"sinsulhardworker/internal/report/xlsx"
@@ -25,7 +28,29 @@ var (
 // managedTemplates are the data-folder copies of the templates in the form.
 type managedTemplates struct {
 	paths   [2]string // personal, company
-	changed bool      // a path now differs from the form, i.e. a new copy
+	changed [2]bool   // per kind: the copy is new, i.e. differs from the form
+}
+
+// anyChanged reports whether either template got a new copy.
+func (m managedTemplates) anyChanged() bool { return m.changed[0] || m.changed[1] }
+
+// uploads returns the saved template paths to upload after a save: only the
+// kinds that got a new copy, with "" for the others. It returns nil when no
+// template changed, so an unchanged template is never uploaded again.
+func (m managedTemplates) uploads(personal, company string) *[2]string {
+	if !m.anyChanged() {
+		return nil
+	}
+	var out [2]string
+	for i, path := range [2]string{personal, company} {
+		if m.changed[i] && path == m.paths[i] {
+			out[i] = path
+		}
+	}
+	if out == [2]string{} {
+		return nil // A concurrent pull superseded every imported copy.
+	}
+	return &out
 }
 
 // templateImportError tells which template of the form could not be imported.
@@ -50,7 +75,7 @@ func importTemplates(dataDir, personal, company string) (managedTemplates, error
 			return out, &templateImportError{i, step(in.what, err)}
 		}
 		out.paths[i] = path
-		out.changed = out.changed || changed
+		out.changed[i] = changed
 	}
 	return out, nil
 }
@@ -121,22 +146,22 @@ func inspectedTemplateKO(summary, path, saved string) string {
 
 // settingsForm holds what a settings page shows.
 type settingsForm struct {
-	StartWithWindows, CloseToTray, StartHiddenInTray, TrayIcon, MinimizeToTray bool
-	OutputRootDir, OutputFolderPattern                                         string
-	PersonalTemplatePath, CompanyTemplatePath, CompanyFilenamePattern          string
-	AuthorName, HireDate, DayCountMode, CompanyTodayColDMode, AIProvider       string
-	SyncEnabled, AutoUploadS3                                                  bool
-	S3Bucket, PocketBaseURL, PocketBaseEmail                                   string
-	FlowMode, FlowBaseURL, FlowDefaultProject                                  string
-	UpdateRepository                                                           string
-	AutoCheckUpdates                                                           bool
-	SecretEdits                                                                bool // a key was typed or marked for deletion
+	StartWithWindows, CloseToTray, TrayIcon, MinimizeToTray              bool
+	OutputRootDir, OutputFolderPattern                                   string
+	PersonalTemplatePath, CompanyTemplatePath, CompanyFilenamePattern    string
+	AuthorName, HireDate, DayCountMode, CompanyTodayColDMode, AIProvider string
+	SyncEnabled, AutoUploadS3                                            bool
+	S3Bucket, PocketBaseURL, PocketBaseEmail                             string
+	FlowMode, FlowBaseURL, FlowDefaultProject                            string
+	UpdateRepository                                                     string
+	AutoCheckUpdates                                                     bool
+	SecretEdits                                                          bool // a key was typed or marked for deletion
 }
 
 // savedForm is the form a settings page shows for s before any edit.
 func savedForm(s domain.AppSettings) settingsForm {
 	return settingsForm{
-		StartWithWindows: s.StartWithWindows, CloseToTray: s.CloseToTray, StartHiddenInTray: s.StartHiddenInTray,
+		StartWithWindows: s.StartWithWindows, CloseToTray: s.CloseToTray,
 		TrayIcon: s.TrayIcon, MinimizeToTray: s.MinimizeToTray,
 		OutputRootDir: s.OutputRootDir, OutputFolderPattern: s.OutputFolderPattern,
 		PersonalTemplatePath: s.PersonalTemplatePath, CompanyTemplatePath: s.CompanyTemplatePath,
@@ -181,4 +206,110 @@ func (f settingsForm) normalized(providers []string) settingsForm {
 // providers are the AI provider ids in combo box order.
 func unsavedSettings(form settingsForm, saved domain.AppSettings, providers []string) bool {
 	return form.SecretEdits || form.normalized(providers) != savedForm(saved).normalized(providers)
+}
+
+// diffFields returns the names of the settingsForm fields that differ from
+// the saved settings after normalization, in declaration order. SecretEdits
+// is listed when a key was typed or marked for deletion.
+func diffFields(form settingsForm, saved domain.AppSettings, providers []string) []string {
+	a := reflect.ValueOf(form.normalized(providers))
+	b := reflect.ValueOf(savedForm(saved).normalized(providers))
+	var out []string
+	for i := range a.NumField() {
+		name := a.Type().Field(i).Name
+		if name == "SecretEdits" {
+			if form.SecretEdits {
+				out = append(out, name)
+			}
+			continue
+		}
+		if a.Field(i).Interface() != b.Field(i).Interface() {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// Settings sub-tabs, as page groups.
+const (
+	groupGeneral  = 1 // 일반
+	groupTemplate = 2 // 템플릿
+	groupAI       = 3 // AI
+	groupSync     = 4 // 동기화
+	groupLinks    = 5 // 연동
+	groupUpdate   = 6 // 업데이트
+)
+
+// settingsFieldGroup returns the settings sub-tab of a settingsForm field, or
+// 0 for SecretEdits, which spans the AI and 연동 tabs, and unknown names.
+func settingsFieldGroup(field string) int {
+	switch field {
+	case "StartWithWindows", "CloseToTray", "TrayIcon", "MinimizeToTray", "OutputRootDir", "OutputFolderPattern":
+		return groupGeneral
+	case "PersonalTemplatePath", "CompanyTemplatePath", "CompanyFilenamePattern", "AuthorName", "HireDate", "DayCountMode", "CompanyTodayColDMode":
+		return groupTemplate
+	case "AIProvider":
+		return groupAI
+	case "SyncEnabled", "AutoUploadS3", "S3Bucket", "PocketBaseURL", "PocketBaseEmail":
+		return groupSync
+	case "FlowMode", "FlowBaseURL", "FlowDefaultProject":
+		return groupLinks
+	case "UpdateRepository", "AutoCheckUpdates":
+		return groupUpdate
+	}
+	return 0
+}
+
+// invalidSetting is a settings value that cannot be saved.
+type invalidSetting struct {
+	Field string // settingsForm field name
+	Msg   string // Korean message for the user
+}
+
+func (e *invalidSetting) Error() string { return e.Msg }
+
+var s3Bucket = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
+
+// validateSettings checks the values a save would write, in the order the
+// form shows them, and returns the first invalid one or nil.
+func validateSettings(f settingsForm) *invalidSetting {
+	switch {
+	case !filepath.IsAbs(f.OutputRootDir):
+		return &invalidSetting{"OutputRootDir", "출력 폴더는 C:\\업무일지 처럼 전체 경로로 입력해 주세요."}
+	case !strings.EqualFold(filepath.Ext(f.CompanyFilenamePattern), ".xlsx") || strings.ContainsAny(f.CompanyFilenamePattern, "/\\"):
+		return &invalidSetting{"CompanyFilenamePattern", "회사 파일 이름 규칙은 .xlsx로 끝나야 하며, 이름과 규칙에 / 또는 \\ 를 쓸 수 없습니다."}
+	case strings.ContainsAny(f.AuthorName, "/\\"):
+		return &invalidSetting{"AuthorName", "회사 파일 이름 규칙은 .xlsx로 끝나야 하며, 이름과 규칙에 / 또는 \\ 를 쓸 수 없습니다."}
+	case f.HireDate != "" && !validDate(f.HireDate):
+		return &invalidSetting{"HireDate", "입사일은 YYYY-MM-DD 형식으로 입력해 주세요. 예: 2024-03-02"}
+	case !s3Bucket.MatchString(f.S3Bucket):
+		return &invalidSetting{"S3Bucket", "S3 버킷 이름은 영문 소문자와 숫자, 붙임표로 3~63자 이내로 입력해 주세요. 처음과 끝에는 붙임표를 쓸 수 없습니다."}
+	}
+	return nil
+}
+
+func validDate(v string) bool {
+	_, err := time.Parse(time.DateOnly, v)
+	return err == nil
+}
+
+// invalidShort is the inline caption under an invalid input.
+func invalidShort(field string) string {
+	switch field {
+	case "OutputRootDir":
+		return "전체 경로를 입력해 주세요"
+	case "CompanyFilenamePattern":
+		return ".xlsx로 끝나야 하며 / \\ 는 쓸 수 없습니다"
+	case "AuthorName":
+		return "이름에 / \\ 는 쓸 수 없습니다"
+	case "HireDate":
+		return "YYYY-MM-DD 형식으로 입력해 주세요"
+	case "S3Bucket":
+		return "영문 소문자, 숫자, 붙임표 3~63자"
+	case "PersonalTemplatePath", "CompanyTemplatePath":
+		return "파일을 찾을 수 없습니다"
+	case "PocketBaseURL", "PocketBaseEmail":
+		return "로그아웃한 뒤 변경할 수 있습니다"
+	}
+	return ""
 }

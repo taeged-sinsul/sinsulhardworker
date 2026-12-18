@@ -65,7 +65,7 @@ func (a *app) drawButton(d *win.DRAWITEMSTRUCT) {
 	if c == nil {
 		return
 	}
-	cv := canvas{dc: d.Hdc, dpi: a.main.GetDpiForWindow(), app: a}
+	cv := canvas{dc: d.Hdc, dpi: a.mainDPI(), app: a}
 	r := d.RcItem
 	pressed := d.ItemState&co.ODS_SELECTED != 0
 	disabled := d.ItemState&co.ODS_DISABLED != 0
@@ -88,17 +88,63 @@ func (a *app) drawButton(d *win.DRAWITEMSTRUCT) {
 		}
 		inner := r
 		inner.Bottom -= cv.px(2)
+		if c.dirty {
+			// Leave room for the amber unsaved-changes dot after the label.
+			inner.Right -= cv.px(8)
+		}
 		cv.textPx(inner, font, fg, text, co.DT_CENTER)
+		if c.dirty {
+			d := cv.px(6)
+			x, y := r.Right-cv.px(11), (r.Top+r.Bottom)/2-cv.px(1)-d/2
+			cv.roundPx(win.RECT{Left: x, Top: y, Right: x + d, Bottom: y + d}, d/2, amber, amber)
+		}
 		return
+	case ctlGhost:
+		bg, fg := white, labelInk
+		if c.hot {
+			bg, fg = hoverFill, ink
+		}
+		if pressed {
+			bg = pressFill
+		}
+		if disabled {
+			bg, fg = white, faint
+		}
+		cv.roundPx(r, cv.px(5), bg, bg)
+		cv.textPx(r, font, fg, text, co.DT_CENTER)
+	case ctlInfo:
+		bg, border := infoFill, infoLine
+		if c.hot || pressed {
+			bg = pale
+		}
+		if disabled {
+			bg, border = white, line
+		}
+		cv.roundPx(r, (r.Bottom-r.Top)/2, border, bg)
+		fg := blue
+		if disabled {
+			fg = faint
+		}
+		cv.textPx(r, font, fg, text, co.DT_CENTER)
 	case ctlPrimary:
 		bg := blue
 		if pressed || c.hot {
 			bg = blueDark
 		}
-		if disabled {
+		busy := c.busyFn != nil && c.busyFn()
+		if disabled || busy {
 			bg = blueDisabled
 		}
 		cv.roundPx(r, cv.px(5), bg, bg)
+		if busy {
+			// A sync glyph before the unchanged label shows work in flight.
+			w := cv.px(cv.measure(font, text))
+			g := cv.px(20)
+			left := (r.Left + r.Right - w - g) / 2
+			cv.textPx(win.RECT{Left: left, Top: r.Top, Right: left + g, Bottom: r.Bottom}, fontGlyph, white, toneBusy.glyph(), 0)
+			cv.textPx(win.RECT{Left: left + g, Top: r.Top, Right: r.Right, Bottom: r.Bottom}, font, white, text, 0)
+			break
+		}
 		cv.textPx(r, font, white, text, co.DT_CENTER)
 	case ctlDanger:
 		bg, border, fg := white, red, red
@@ -138,7 +184,7 @@ type measureItem struct {
 
 // drawCombo paints owner-drawn combo box text vertically centred.
 func (a *app) drawCombo(d *win.DRAWITEMSTRUCT) {
-	cv := canvas{dc: d.Hdc, dpi: a.main.GetDpiForWindow(), app: a}
+	cv := canvas{dc: d.Hdc, dpi: a.mainDPI(), app: a}
 	r := d.RcItem
 	edit := d.ItemState&co.ODS(0x1000) != 0 // ODS_COMBOBOXEDIT
 	disabled := d.ItemState&co.ODS_DISABLED != 0

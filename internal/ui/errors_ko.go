@@ -117,10 +117,34 @@ func updateAvailableKO(version string) string {
 // Template settings messages. They live here, not in a *_windows.go file, so
 // the Korean text checks in errors_ko_test.go compile on every platform.
 const (
-	templateCopyNote      = "저장하면 앱 데이터 폴더로 복사합니다. 원본 파일을 삭제·이동해도 앱 내부 사본으로 계속 동작합니다."
-	templatesSaved        = "● 설정과 템플릿이 로컬 및 서버에 저장되었습니다."
-	templateUploadFailed  = "로컬에 저장되었으나 템플릿 업로드에 실패했습니다."
+	// templateCopyNote discloses both the local managed copy and the
+	// automatic upload, which runs even while background sync is off.
+	templateCopyNote = "저장하면 선택한 파일을 앱 데이터 폴더에 사본으로 보관하므로, 원본을 삭제하거나 옮겨도 계속 동작합니다. " +
+		"서버에 로그인되어 있으면 새로 바꾼 템플릿만 저장할 때 서버에도 자동으로 업로드하며, 백그라운드 자동 동기화를 꺼 두어도 업로드합니다."
+	templateCopyHint      = "앱 폴더에 사본 보관 · 로그인 시 서버 업로드"
+	templatesSaved        = "설정과 템플릿을 로컬과 서버에 저장했습니다."
+	templateUploadFailed  = "로컬에 저장했으나 템플릿 업로드에 실패했습니다."
 	templateUploadContext = "템플릿을 로컬에 저장했으나 서버에 업로드하지 못했습니다."
+)
+
+// Settings page explanations shown in ⓘ tooltips, and short status texts.
+const (
+	startupLabel    = "Windows 시작 시 트레이로 자동 실행"
+	startupTip      = "켜면 Windows에 로그인할 때 창 없이 트레이에서 시작합니다. 트레이 아이콘을 눌러 창을 엽니다."
+	backupTip       = "데이터 폴더에 매일 로컬 백업을 만들고 최근 7개를 보관합니다."
+	isolatedTip     = "테스트 환경에서는 Windows 시작 설정과 업데이트 설치를 사용할 수 없습니다."
+	filenameTip     = "회사 파일 이름에 {author}, {yymmdd}, {yyyy-mm-dd} 같은 치환자를 쓸 수 있습니다. 예: {author}_{yymmdd}.xlsx"
+	apiKeyTip       = "키는 DPAPI로 암호화해 이 PC에만 저장하며, 로그인 중에 변경하면 서버에도 저장합니다. 빈칸으로 두면 기존 키를 유지하고, 키가 없으면 인터넷 연결 없이 오프라인 초안을 작성합니다."
+	apiKeyPrivacy   = "키가 있으면 일지 작성 시 개인 메모와 이전 일지를 선택한 공급사로 보냅니다."
+	flowTip         = "서버 방식은 로그인한 계정의 연동 설정을 사용합니다. PC 직접 호출 방식은 아래 주소와 개인 API 키를 사용하며, 키는 이 PC에 암호화해 저장하고 로그인 중이면 서버와 동기화합니다."
+	syncScopeTip    = "자동 동기화를 켜면 업무 기록과 설정을 백그라운드에서 주고받습니다. DB 백업은 [DB 백업 업로드]로 직접 올립니다. 설정에서 바꾼 템플릿은 자동 동기화가 꺼져 있어도 로그인 중이면 저장할 때 서버에 업로드합니다."
+	settingsDirtyKO = "저장하지 않은 변경 %d개"
+	saveFailedChip  = "저장하지 못했습니다"
+	savedStampKO    = "%s 저장됨"
+	leaveAskTitle   = "저장하지 않은 설정 변경이 있습니다."
+	leaveAskBody    = "다른 화면으로 이동하기 전에 변경 내용을 저장할까요?"
+	leaveSaveKO     = "저장 후 이동"
+	leaveDiscardKO  = "저장하지 않고 이동"
 )
 
 // Settings save and unsaved-change messages.
@@ -132,6 +156,72 @@ const (
 	settingsUnsavedAsk         = "저장하지 않은 설정 변경이 있습니다. 지금 저장할까요?\n\n[예] 저장 후 이동 · [아니요] 변경 내용 버리고 이동 · [취소] 설정에 머무르기"
 	templateUnsavedHint        = "설정 → 템플릿에 저장되지 않은 변경이 있습니다. [저장]을 눌러 주세요."
 	templateUnsavedSuffix      = " · 저장 전"
+)
+
+// Flow screen text. Product names (Flow, PocketBase) and key names (Ctrl,
+// Enter) are the only Latin words.
+const (
+	listLoading      = "불러오는 중…"
+	flowGateTitle    = "Flow가 연결되지 않았습니다"
+	flowGateIsolated = "테스트 환경에서는 외부 연결이 꺼져 있습니다."
+	flowGateDisabled = "설정 → 연동에서 Flow 연결 방식을 선택해 주세요."
+	flowGateLogin    = "PocketBase 서버에 로그인하면 Flow를 사용할 수 있습니다."
+	flowOpenSettings = "설정 열기"
+	flowDirectPill   = "PC 직접 호출"
+	flowServerPill   = "PocketBase 연결됨"
+	flowOfflinePill  = "연결 안 됨"
+	flowNoEvents     = "이달에 표시할 일정이 없습니다."
+	flowNoRooms      = "표시할 채팅방이 없습니다."
+	flowNoProjects   = "표시할 프로젝트가 없습니다."
+	flowPickEvent    = "일정을 선택하면 내용이 여기에 표시됩니다."
+	flowChatCue      = "메시지 입력 · Ctrl+Enter로 전송"
+	flowJournalAdded = "오늘 일지에 일정을 추가했습니다."
+	flowSyncing      = "Flow 동기화 중…"
+	flowSynced       = "Flow를 동기화했습니다."
+	flowRefreshing   = "새로고침 중…"
+	flowReloaded     = "최신 내용을 불러왔습니다."
+)
+
+// Journal, review and history text.
+const (
+	memoToday        = "오늘의 메모"
+	memoSaving       = "저장 중…"
+	memoSaved        = "✓ 저장됨"
+	memoSaveFailed   = "저장 실패"
+	draftResume      = "검토 중인 초안 · 이어서 편집"
+	workAdded        = "단발성 업무를 추가했습니다."
+	routineSaved     = "루틴을 저장했습니다."
+	routineDeleted   = "루틴을 삭제했습니다."
+	reviewBlocking   = "저장 전 확인 필요"
+	reviewRowsHint   = "행 수 = 사용 / 템플릿 칸"
+	reviewNoFindings = "확인할 항목이 없습니다."
+	reviewSavedPill  = "✓ 저장됨 %s"
+	reviewHistory    = "이력에서 보기"
+	historyNotes     = "메모 · 완료"
+	historySaved     = "저장한 일지"
+	historyOpenDay   = "이 날짜 일지 열기"
+	historyReports   = "보고서 %d"
+	historyNoReport  = "이 날짜에 저장한 일지가 없습니다."
+)
+
+// Report export and history recording. Files are published first and
+// recorded in history afterwards, so a failed record is retried, never
+// exported twice.
+const (
+	exportSaved          = "일지를 저장했습니다"
+	exportAgainTitle     = "이미 저장한 일지입니다."
+	exportAgainBody      = "한 번 더 저장하면 같은 날짜의 파일이 새 이름으로 하나 더 만들어집니다."
+	exportAgainYes       = "새 파일로 한 번 더 저장"
+	exportAgainNo        = "폴더 열기"
+	exportAgainAsk       = "이미 저장한 일지입니다. 새 파일로 한 번 더 저장할까요?\n\n[예] 한 번 더 저장 · [아니요] 폴더 열기 · [취소] 닫기"
+	exportHistoryPending = "파일은 저장했지만 이력에 기록하지 못했습니다. [이력 다시 기록]을 누르면 같은 파일을 이력에 기록합니다."
+	exportHistoryRetry   = "이력 다시 기록"
+	exportHistoryDone    = "저장한 일지를 이력에 기록했습니다."
+	exportsRecovered     = "이전에 저장한 일지 %d건을 이력에 기록했습니다."
+	exportsRecoverFailed = "이전에 저장한 일지를 이력에 기록하지 못했습니다. 다음 실행 때 다시 시도합니다."
+	exportCleanupPending = "저장 확인 기록을 정리하지 못했습니다. 다음 실행 때 다시 정리합니다."
+	exportUploaded       = "로컬 저장 및 S3 업로드 완료"
+	exportUploadHeld     = "로컬 저장은 완료했지만 S3 업로드는 보류되었습니다."
 )
 
 // FriendlyErrorKO is friendlyErrorKO for callers outside the package.
@@ -545,6 +635,12 @@ var severityKO = map[string]string{dual.SeverityBlock: "차단", dual.SeverityWa
 
 // warningKO renders a review warning as one Korean line.
 func warningKO(w dual.Warning) string {
+	return "[" + severityKO[w.Severity] + "] " + warningTextKO(w)
+}
+
+// warningTextKO is warningKO without the severity, for the review list,
+// which shows the severity in its own column.
+func warningTextKO(w dual.Warning) string {
 	q := quotes(w.Message)
 	where := fieldLabelKO(w.Field)
 	at := ""
@@ -584,7 +680,7 @@ func warningKO(w dual.Warning) string {
 	default:
 		text = "확인이 필요한 항목이 있습니다."
 	}
-	return "[" + severityKO[w.Severity] + "] " + at + text
+	return at + text
 }
 
 // xlsxWarningKO renders a post-save workbook warning in Korean.

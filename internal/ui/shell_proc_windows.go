@@ -29,13 +29,27 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 		return 1
 	case co.WM_SIZE:
 		if co.SIZE_REQ(wp) == co.SIZE_REQ_MINIMIZED {
+			a.dropToast()
 			if a.settings.MinimizeToTray && a.trayAdded {
 				a.hide()
 			}
-		} else if p := a.pages[a.tab]; p != nil {
-			p.layout()
+		} else {
+			if a.font != 0 && a.layoutDPI != a.fitDPI() {
+				a.setFont()
+			}
+			if p := a.pages[a.tab]; p != nil {
+				p.layout()
+			}
+			if a.toastVisible() {
+				a.placeToast()
+			}
 		}
 		w.InvalidateRect(nil, false)
+	case co.WM_MOVE:
+		if a.toastVisible() {
+			a.placeToast()
+		}
+		return w.DefWindowProc(msg, wp, lp)
 	case co.WM_DPICHANGED, co.WM_DISPLAYCHANGE, co.WM_WININICHANGE:
 		if a.main != 0 {
 			if msg == co.WM_DPICHANGED {
@@ -49,6 +63,9 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 			}
 			if a.popup != 0 && a.popup.IsWindowVisible() {
 				a.fail(a.place(true))
+			}
+			if a.toastVisible() {
+				a.placeToast()
 			}
 		}
 	case platform.WM_POWERBROADCAST:
@@ -64,16 +81,27 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 	case platform.WM_TIMECHANGE:
 		a.reconcile()
 	case co.WM_PAINT:
-		a.paint(w, false)
+		a.paint(w, a.paintMain)
 	case co.WM_CTLCOLOREDIT, co.WM_CTLCOLORSTATIC, co.WM_CTLCOLORBTN:
 		dc := win.HDC(wp)
 		brush := a.whiteBrush
 		c := a.byHandle[win.HWND(lp)]
 		dc.SetTextColor(color(body))
 		if c != nil && c.kind == ctlStatic {
-			dc.SetTextColor(color(blue))
+			// Statics take their semantic tone and background.
+			dc.SetTextColor(color(c.tone.style().ink))
+			dc.SetBkMode(co.BKMODE_TRANSPARENT)
+			if c.bg != 0 && c.bg != white {
+				return uintptr(a.brush(c.bg))
+			}
+			return uintptr(brush)
 		}
-		if c != nil && c.kind == ctlEdit && msg == co.WM_CTLCOLORSTATIC {
+		if c != nil && c.kind == ctlEdit && c.bare && c.readonly {
+			// A read-only body inside a card, such as event details, reads
+			// as card text rather than a disabled input.
+			dc.SetBkMode(co.BKMODE_OPAQUE)
+			dc.SetBkColor(color(white))
+		} else if c != nil && c.kind == ctlEdit && msg == co.WM_CTLCOLORSTATIC {
 			// Read-only and disabled text boxes.
 			brush = a.greyBrush
 			dc.SetBkMode(co.BKMODE_OPAQUE)
@@ -113,7 +141,7 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 		case co.NM(hdr.Code) == co.LVN_ITEMCHANGED && c.change != nil:
 			c.change()
 		case int32(hdr.Code) == nmCustomDraw && c.kind == ctlList:
-			return c.customDraw(*(**listDraw)(unsafe.Pointer(&lp)))
+			return c.customDraw(a, *(**listDraw)(unsafe.Pointer(&lp)))
 		case int32(hdr.Code) == lvnGetEmptyMarkup && c.empty != "":
 			m := *(**emptyMarkup)(unsafe.Pointer(&lp))
 			text, _ := windows.UTF16FromString(c.empty)
@@ -122,7 +150,7 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 			return 1
 		}
 	case co.WM_MOUSEMOVE:
-		x, y := point(w, lp)
+		x, y := point(a.mainDPI(), lp)
 		if hot := navAt(x, y); hot != a.navHot {
 			a.navHot = hot
 			rc := win.RECT{Right: a.px(sidebarW), Bottom: a.px(navTop + len(tabs)*navH)}
@@ -146,12 +174,12 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 		}
 		return w.DefWindowProc(msg, wp, lp)
 	case co.WM_LBUTTONDOWN:
-		x, y := point(w, lp)
+		x, y := point(a.mainDPI(), lp)
 		if c := a.frameAt(x, y); c != nil {
 			c.SetFocus()
 		}
 	case co.WM_LBUTTONUP:
-		x, y := point(w, lp)
+		x, y := point(a.mainDPI(), lp)
 		if i := navAt(x, y); i >= 0 {
 			a.navigate(i)
 		}
@@ -175,6 +203,7 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 			a.command(int(wp) & 0xffff)
 		} else if c := a.byHandle[win.HWND(lp)]; c != nil {
 			code := wp >> 16
+			edited := false
 			switch {
 			case c.kind == ctlEdit && (code == 0x100 || code == 0x200): // EN_SETFOCUS, EN_KILLFOCUS
 				a.invalidateFrame(c)
@@ -182,13 +211,19 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 				if c.click != nil {
 					c.click()
 				}
+				edited = c.kind == ctlCheck
 			case code == 1 || code == 0x300: // CBN_SELCHANGE, EN_CHANGE
 				if c.multiline {
-					c.syncScroll(a.lineH)
+					c.syncScroll(a.lineH, a.mainDPI())
 				}
 				if c.change != nil {
 					c.change()
 				}
+				edited = c.kind == ctlEdit || c.kind == ctlCombo
+			}
+			// Live dirty tracking of the settings form.
+			if p := a.pages[settingsTab]; edited && a.tab == settingsTab && p != nil && p.onEdit != nil && a.byHandle[c.HWND] == c {
+				p.onEdit(c)
 			}
 		}
 	case trayMessage:
@@ -221,9 +256,9 @@ func (a *app) alarmProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uin
 	case co.WM_ERASEBKGND:
 		return 1
 	case co.WM_PAINT:
-		a.paint(w, true)
+		a.paint(w, a.paintAlarm)
 	case co.WM_LBUTTONUP:
-		x, y := point(w, lp)
+		x, y := point(w.GetDpiForWindow(), lp)
 		if y >= popupNavY && y < popupNavY+popupNavH && len(a.pending) > 1 && a.testTitle == "" {
 			step := 0
 			switch {

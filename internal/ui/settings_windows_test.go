@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -232,5 +233,83 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 	edit(3).set("세 번째")
 	if page().hasUnsavedChanges() {
 		t.Fatal("restored value still unsaved")
+	}
+
+	// Live edits mark their sub-tab, make 저장 the primary action and count
+	// the changes in the chip. WM_COMMAND does not reach the test window, so
+	// the hook is called as mainProc would.
+	var subTabs []*control
+	var saveButton *control
+	for _, c := range page().controls {
+		switch {
+		case c.kind == ctlTab:
+			subTabs = append(subTabs, c)
+		case c.click != nil && c.text() == "저장":
+			saveButton = c
+		}
+	}
+	if len(subTabs) != 6 || saveButton == nil {
+		t.Fatal("sub-tabs or 저장 missing", len(subTabs))
+	}
+	for i, want := range []string{"일반", "템플릿", "AI", "동기화", "연동", "업데이트"} {
+		if subTabs[i].text() != want {
+			t.Fatal("sub-tab label", i, subTabs[i].text())
+		}
+	}
+	edited := func(c *control) { t.Helper(); page().onEdit(c) }
+	hireDate := edit(4).value()
+	edit(3).set("실시간")
+	edited(edit(3))
+	if !subTabs[1].dirty || subTabs[0].dirty || saveButton.kind != ctlPrimary ||
+		page().notice.text() != fmt.Sprintf(settingsDirtyKO, 1) || page().notice.tone != toneWarn {
+		t.Fatal("live dirty state", page().notice.text())
+	}
+
+	// An invalid value is refused without a question or message box: the
+	// input is outlined with an inline caption and the chip turns red.
+	edit(4).set("2024/13/40")
+	edited(edit(4))
+	if page().notice.text() != fmt.Sprintf(settingsDirtyKO, 2) {
+		t.Fatal("dirty count", page().notice.text())
+	}
+	answers, asked = nil, nil
+	click("저장")
+	if len(asked) != 0 || !edit(4).invalid || edit(4).invalidText == "" || !strings.HasPrefix(a.status, "입사일은 YYYY-MM-DD") ||
+		a.statusTone != toneError || page().notice.text() != saveFailedChip || page().notice.tone != toneError || saved() != "세 번째" {
+		t.Fatal("inline validation", asked, a.status, page().notice.text())
+	}
+	// Editing the field clears its mark.
+	edit(4).set(hireDate)
+	edited(edit(4))
+	if edit(4).invalid {
+		t.Fatal("invalid mark kept after an edit")
+	}
+
+	// A value on another sub-tab is shown there: an invalid S3 bucket opens 동기화.
+	p := page()
+	p.selectGroup(groupSync - 1)
+	var bucket *control
+	for i, c := 0, 0; i < len(p.controls); i++ {
+		if ctl := p.controls[i]; p.visible(ctl.group) && ctl.kind == ctlEdit {
+			if c == 3 { // server, email, password, bucket
+				bucket = ctl
+				break
+			}
+			c++
+		}
+	}
+	oldBucket := bucket.value()
+	bucket.set("Bad!")
+	p.selectGroup(groupTemplate - 1)
+	click("저장")
+	if p.active != groupSync || !bucket.invalid || !strings.HasPrefix(a.status, "S3 버킷 이름은") {
+		t.Fatal("invalid field on another tab", p.active, a.status)
+	}
+	bucket.set(oldBucket)
+	edit3 := func() *control { p.selectGroup(groupTemplate - 1); return edit(3) }
+	edit3().set("세 번째")
+	edited(edit(3))
+	if page().hasUnsavedChanges() || subTabs[1].dirty || saveButton.kind != ctlSecondary {
+		t.Fatal("reverted edits still dirty")
 	}
 }

@@ -41,18 +41,25 @@ func TestOneOffTimes(t *testing.T) {
 func (f *fakeStartup) SetEnabled(enabled bool) error { f.enabled = enabled; return f.err }
 func TestStartup(t *testing.T) {
 	s := Defaults()
-	if !s.StartWithWindows || !s.MinimizeToTray {
+	// Startup and close to tray are opt-in; tray behavior otherwise stays on.
+	if s.StartWithWindows || s.CloseToTray || !s.MinimizeToTray || !s.TrayIcon || !s.StartHiddenInTray || s.StartupInitialized {
 		t.Fatal(s)
 	}
+	// A failed write leaves the settings untouched in either direction.
 	f := &fakeStartup{err: errors.New("failed")}
-	if s.ApplyStartup(f, false) == nil || !s.StartWithWindows {
-		t.Fatal("failed write changed settings")
+	if s.ApplyStartup(f, true) == nil || s.StartWithWindows || s.StartupInitialized {
+		t.Fatal("failed enable changed settings")
 	}
 	f.err = nil
-	if s.ApplyStartup(f, false) != nil || s.StartWithWindows {
+	if s.ApplyStartup(f, true) != nil || !s.StartWithWindows || !s.StartupInitialized || !f.enabled {
 		t.Fatal(s)
 	}
-	if s.ApplyStartup(f, true) != nil || !f.enabled {
+	f.err = errors.New("failed")
+	if s.ApplyStartup(f, false) == nil || !s.StartWithWindows {
+		t.Fatal("failed disable changed settings")
+	}
+	f.err = nil
+	if s.ApplyStartup(f, false) != nil || s.StartWithWindows || f.enabled {
 		t.Fatal(s)
 	}
 }

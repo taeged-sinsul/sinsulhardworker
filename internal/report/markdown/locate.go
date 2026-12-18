@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -40,28 +41,34 @@ func parseYYMMDD(s string) (time.Time, bool) {
 	return t, err == nil
 }
 
-// ScanJournals lists every journal under root in both supported layouts
-// (plus flat YYYY-MM-DD.md files at the root), oldest first. Only one file is
-// reported per date; a YYYY-MM-DD.md name wins over other .md files.
-func ScanJournals(root string) ([]JournalFile, error) {
+// CollisionIndex returns the numeric suffix shared by a set of exported files.
+func CollisionIndex(path string) int {
+	stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	if i := strings.LastIndexByte(stem, '_'); i >= 0 {
+		if n, err := strconv.Atoi(stem[i+1:]); err == nil && n >= 2 {
+			return n
+		}
+	}
+	return 1
+}
+
+// JournalCandidates enumerates all versions so callers can validate companion files.
+func JournalCandidates(root string) ([]JournalFile, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil, err
 	}
-	best := map[time.Time]JournalFile{}
-	prefer := map[time.Time]bool{}
-	add := func(j JournalFile, named bool) {
-		if _, ok := best[j.Date]; !ok || (named && !prefer[j.Date]) {
-			best[j.Date], prefer[j.Date] = j, named
-		}
-	}
+	var out []JournalFile
 	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
 		name := e.Name()
 		switch {
 		case !e.IsDir():
 			if m := reDateFile.FindStringSubmatch(name); m != nil {
 				if d, err := time.ParseInLocation(time.DateOnly, m[1], time.UTC); err == nil {
-					add(JournalFile{filepath.Join(root, name), d, LayoutFlat}, true)
+					out = append(out, JournalFile{filepath.Join(root, name), d, LayoutFlat})
 				}
 			}
 		case reMonthDir.MatchString(name):
@@ -71,11 +78,11 @@ func ScanJournals(root string) ([]JournalFile, error) {
 			}
 			for _, f := range files {
 				m := reDateFile.FindStringSubmatch(f.Name())
-				if f.IsDir() || m == nil || !strings.HasPrefix(m[1], name) {
+				if f.IsDir() || f.Type()&os.ModeSymlink != 0 || m == nil || !strings.HasPrefix(m[1], name) {
 					continue
 				}
 				if d, err := time.ParseInLocation(time.DateOnly, m[1], time.UTC); err == nil {
-					add(JournalFile{filepath.Join(root, name, f.Name()), d, LayoutMonthFolder}, true)
+					out = append(out, JournalFile{filepath.Join(root, name, f.Name()), d, LayoutMonthFolder})
 				}
 			}
 		case reDailyDir.MatchString(name):
@@ -88,12 +95,30 @@ func ScanJournals(root string) ([]JournalFile, error) {
 				continue
 			}
 			for _, f := range files {
-				if f.IsDir() || !strings.EqualFold(filepath.Ext(f.Name()), ".md") {
+				if f.IsDir() || f.Type()&os.ModeSymlink != 0 || !strings.EqualFold(filepath.Ext(f.Name()), ".md") {
 					continue
 				}
-				named := strings.HasPrefix(f.Name(), d.Format(time.DateOnly))
-				add(JournalFile{filepath.Join(root, name, f.Name()), d, LayoutDailyFolder}, named)
+
+				out = append(out, JournalFile{filepath.Join(root, name, f.Name()), d, LayoutDailyFolder})
 			}
+		}
+	}
+	return out, nil
+}
+
+// ScanJournals reports the highest numbered date-named journal per day,
+// falling back to custom names in daily folders. Results are oldest first.
+func ScanJournals(root string) ([]JournalFile, error) {
+	all, err := JournalCandidates(root)
+	if err != nil {
+		return nil, err
+	}
+	best := map[time.Time]JournalFile{}
+	for _, j := range all {
+		old, ok := best[j.Date]
+		named := func(p string) bool { return strings.HasPrefix(filepath.Base(p), j.Date.Format(time.DateOnly)) }
+		if !ok || named(j.Path) && !named(old.Path) || named(j.Path) == named(old.Path) && CollisionIndex(j.Path) > CollisionIndex(old.Path) {
+			best[j.Date] = j
 		}
 	}
 	out := make([]JournalFile, 0, len(best))

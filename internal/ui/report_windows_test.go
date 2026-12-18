@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"sinsulhardworker/internal/ai"
 	"sinsulhardworker/internal/domain"
 	platform "sinsulhardworker/internal/platform/windows"
+	"sinsulhardworker/internal/report/dual"
 	"sinsulhardworker/internal/report/xlsx"
 	"sinsulhardworker/internal/store/sqlite"
 )
@@ -118,6 +121,340 @@ func TestOfflineDraft(t *testing.T) {
 	}
 }
 
+// headlessApp hosts pages on a hidden window owned by the test's thread.
+// Questions are cancelled unless the test sets a.dialog.
+func headlessApp(t *testing.T, store *sqlite.Store, settings domain.AppSettings, dir string, isolated bool) *app {
+	t.Helper()
+	runtime.LockOSThread()
+	check(t, win.InitCommonControlsEx(co.ICC_LISTVIEW_CLASSES))
+	a := &app{store: store, settings: settings, byHandle: map[win.HWND]*control{}, ctx: t.Context(), saved: memoSaved, day: time.Now()}
+	a.Options = Options{DataDir: filepath.Join(dir, "data"), Isolated: isolated}
+	a.dialog = func(string, co.MB) co.ID { return co.ID_CANCEL }
+	var err error
+	a.instance, err = win.GetModuleHandle("")
+	check(t, err)
+	a.main, err = win.CreateWindowEx(0, win.ClassNameStr("STATIC"), "", co.WS_POPUP, win.POINT{}, win.SIZE{Cx: refW, Cy: refH}, 0, 0, a.instance, 0)
+	check(t, err)
+	a.setFont()
+	t.Cleanup(func() { closeHeadless(a) })
+	return a
+}
+
+// closeHeadless destroys a headless app; it may run twice.
+func closeHeadless(a *app) {
+	if a.main == 0 {
+		return
+	}
+	a.workers.Wait()
+	a.drain()
+	for tab := range a.pages {
+		a.discard(tab)
+	}
+	a.freeFonts()
+	a.font.DeleteObject()
+	a.main.DestroyWindow()
+	a.main = 0
+	hoverApp = nil
+	runtime.UnlockOSThread()
+}
+
+func cellText(c *control, row, col int) string {
+	buf := make([]uint16, 256)
+	item := win.LVITEM{ISubItem: int32(col)}
+	item.SetPszText(buf)
+	send(c.HWND, co.LVM_GETITEMTEXT, uintptr(row), uintptr(unsafe.Pointer(&item)))
+	return windows.UTF16ToString(buf)
+}
+
+func listCount(c *control) int { return int(send(c.HWND, co.LVM_GETITEMCOUNT, 0, 0)) }
+
+func TestJournalAndHistoryText(t *testing.T) {
+	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.Local)
+	if memoTitle(now.Add(5*time.Hour), now) != memoToday {
+		t.Fatal("today")
+	}
+	if got := memoTitle(now.AddDate(0, 0, -1), now); got != "메모 · 5월 31일 (일)" {
+		t.Fatal(got)
+	}
+	if savedInk(memoSaving) != muted || savedInk(memoSaved) != okInk || savedInk(memoSaveFailed) != red {
+		t.Fatal("save caption tones")
+	}
+	if historyCount(0) != "" || historyCount(2) != "보고서 2" {
+		t.Fatal("report count column")
+	}
+	entries := []domain.JournalEntry{{At: now, Title: "보고", Note: "완료"}}
+	if got := historyNotesText(" 메모\n", entries); got != "메모\n\n완료한 업무\n09:00   보고  ·  완료" {
+		t.Fatalf("%q", got)
+	}
+	if strings.Contains(historyNotesText("메모", nil), "────") || historyNotesText("", nil) != "" {
+		t.Fatal("notes view")
+	}
+	findings := reviewFindings([]dual.Warning{
+		{Code: "offline", Severity: dual.SeverityInfo},
+		{Code: "privacy_leak", Severity: dual.SeverityBlock, Field: "today[0].task", Message: `"연봉"`},
+		{Code: "slot_overflow", Severity: dual.SeverityWarn, Field: "today"},
+	})
+	if len(findings) != 3 || findings[0].severity != dual.SeverityBlock || findings[2].severity != dual.SeverityInfo {
+		t.Fatal("findings order", findings)
+	}
+	for sev, want := range map[string]int{dual.SeverityBlock: red, dual.SeverityWarn: warnInk, dual.SeverityInfo: muted} {
+		if ink, _ := severityInk(sev); ink != want {
+			t.Error(sev, ink)
+		}
+	}
+}
+
+// exportDraft prepares an exportable draft for today.
+func exportDraft(t *testing.T, store *sqlite.Store, settings domain.AppSettings) *dual.DualDraft {
+	t.Helper()
+	now := time.Now()
+	id, err := store.AddOneOff("Task", "Details", now, now, false)
+	check(t, err)
+	check(t, store.Complete(id, now, "Details"))
+	d, err := generateDraft(context.Background(), store, settings, now)
+	check(t, err)
+	return d.DualDraft
+}
+
+// Medium 5: a published export is recorded in history exactly once, even
+// when recording first fails or happens again during recovery.
+func TestExportRecovery(t *testing.T) {
+	store, settings, dir := setupReport(t)
+	root := settings.OutputRootDir
+	d := exportDraft(t, store, settings)
+	result, err := dual.Export(d, dual.ExportOptions{OutputRootDir: root, Measurer: xlsx.GDIMeasurer{}})
+	check(t, err)
+	today := d.Date.Format(time.DateOnly)
+
+	// History cannot be written: the export stays pending.
+	broken, err := sqlite.Open(filepath.Join(dir, "work.db"))
+	check(t, err)
+	check(t, broken.Close())
+	if ok, err := recordExport(t.Context(), broken, root, *result); ok || err == nil {
+		t.Fatal("recorded into a closed store")
+	}
+	recorded, err := recoverExports(t.Context(), broken, root)
+	if err == nil || len(recorded) != 0 {
+		t.Fatal("recovery without a store", recorded, err)
+	}
+	if pending, err := dual.RecoverPendingExports(root); err != nil || len(pending) != 1 || pending[0].ExportID != result.ExportID {
+		t.Fatal("export not pending", pending, err)
+	}
+
+	// Startup recovery records it once and acknowledges the manifest.
+	recorded, err = recoverExports(t.Context(), store, root)
+	check(t, err)
+	if len(recorded) != 1 || recorded[0].ExportID != result.ExportID {
+		t.Fatal("not recovered", recorded)
+	}
+	if pending, err := dual.RecoverPendingExports(root); err != nil || len(pending) != 0 {
+		t.Fatal("manifest kept", pending, err)
+	}
+	// A retry of the same export changes nothing.
+	ok, err := recordExport(t.Context(), store, root, *result)
+	check(t, err)
+	if !ok {
+		t.Fatal("idempotent record")
+	}
+	records, err := store.ReportExports(today)
+	check(t, err)
+	if len(records) != 1 || records[0].UID != result.ExportID || records[0].PersonalPath != result.PersonalPath || !records[0].CreatedAt.Equal(result.GeneratedAt.Truncate(time.Millisecond)) {
+		t.Fatal("history row", records)
+	}
+	if recorded, err := recoverExports(t.Context(), store, root); err != nil || len(recorded) != 0 {
+		t.Fatal("second recovery", recorded, err)
+	}
+}
+
+// The review page commits edits as they are typed, saves once, asks before
+// a second save and retries a failed history record without exporting again.
+func TestReviewSaveFlow(t *testing.T) {
+	store, settings, dir := setupReport(t)
+	root := settings.OutputRootDir
+	a := headlessApp(t, store, settings, dir, true)
+	a.draft = exportDraft(t, store, settings)
+	today := a.draft.Date.Format(time.DateOnly)
+	a.navigate(reviewTab)
+	f := a.review
+	if f == nil || f.reviewStep() != 2 || f.save.kind != ctlPrimary || f.open.kind != ctlSecondary || enabled(f.open.HWND) {
+		t.Fatal("initial review state")
+	}
+	for _, c := range f.page.controls {
+		if c.text() == "변경 적용" {
+			t.Fatal("manual apply button")
+		}
+	}
+
+	// Auto-commit: the draft and the selected row follow the field.
+	f.task.set("Edited task")
+	f.task.change()
+	if f.draft.Company.Today[f.row].Task != "Edited task" || cellText(f.list, f.row, 1) != "Edited task" {
+		t.Fatal("auto-commit", cellText(f.list, f.row, 1))
+	}
+	// An overflowing table appears as a 주의 finding.
+	for range f.draft.Mapping.Capacity(xlsx.TableToday) {
+		f.draft.Company.Today = append(f.draft.Company.Today, ai.ReportRow{Task: "추가"})
+	}
+	f.render(0)
+	found := false
+	for i := range listCount(f.findings) {
+		if cellText(f.findings, i, 0) == "주의" && strings.Contains(cellText(f.findings, i, 1), "템플릿 행 수") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("overflow finding")
+	}
+	f.draft.Company.Today = f.draft.Company.Today[:1]
+	f.render(0)
+
+	files := func() int {
+		t.Helper()
+		list, err := filepath.Glob(filepath.Join(root, "*", "*.md"))
+		check(t, err)
+		return len(list)
+	}
+	records := func() int {
+		t.Helper()
+		list, err := store.ReportExports(today)
+		check(t, err)
+		return len(list)
+	}
+	f.export()
+	a.workers.Wait()
+	a.drain()
+	if records() != 1 || files() != 1 || f.reviewStep() != 3 || f.open.kind != ctlPrimary || f.save.kind != ctlSecondary || !enabled(f.open.HWND) {
+		t.Fatal("saved state", records(), files(), a.status)
+	}
+	if pending, _ := dual.RecoverPendingExports(root); len(pending) != 0 {
+		t.Fatal("pending after a recorded export")
+	}
+
+	// Editing a saved journal reopens review, but still requires confirmation.
+	f.md.set("# Revised journal")
+	f.md.change()
+	if f.reviewStep() != 2 || f.save.kind != ctlPrimary || a.draft.PersonalMarkdown != "# Revised journal" {
+		t.Fatal("edited journal still shown as saved")
+	}
+	// A second save asks first; cancelling writes nothing.
+	asked := 0
+	a.dialog = func(text string, _ co.MB) co.ID { asked++; return co.ID_CANCEL }
+	f.export()
+	if asked != 1 || files() != 1 || records() != 1 {
+		t.Fatal("second save without confirmation", asked)
+	}
+
+	// Confirmed, but history cannot be written: the files stay and the
+	// result is retained for a retry.
+	broken, err := sqlite.Open(filepath.Join(dir, "work.db"))
+	check(t, err)
+	check(t, broken.Close())
+	a.store = broken
+	a.dialog = func(string, co.MB) co.ID { return co.ID_YES }
+	f.export()
+	if files() != 2 || f.unrecorded == nil || f.save.text() != exportHistoryRetry || f.save.kind != ctlPrimary || f.reviewStep() != 2 || a.statusTone != toneWarn {
+		t.Fatal("unrecorded export", files(), f.save.text(), a.status)
+	}
+	if pending, _ := dual.RecoverPendingExports(root); len(pending) != 1 {
+		t.Fatal("unrecorded export not pending")
+	}
+	// The retry records the same files without asking or exporting again.
+	published := *f.unrecorded
+	a.store = store
+	asked = 0
+	a.dialog = func(string, co.MB) co.ID { asked++; return co.ID_YES }
+	f.export()
+	a.workers.Wait()
+	a.drain()
+	if asked != 0 || files() != 2 || records() != 2 || f.unrecorded != nil || f.save.text() != "저장" || f.reviewStep() != 3 {
+		t.Fatal("history retry", asked, files(), records(), a.status)
+	}
+	if pending, _ := dual.RecoverPendingExports(root); len(pending) != 0 {
+		t.Fatal("pending after the retry")
+	}
+
+	// A history retry cannot mark newer edits as exported.
+	f.unrecorded = &published
+	f.task.set("Newer task")
+	f.task.change()
+	f.export()
+	if f.unrecorded != nil || records() != 2 || files() != 2 || asked != 0 || f.reviewStep() != 2 || f.save.kind != ctlPrimary {
+		t.Fatal("newer edits still shown as saved")
+	}
+
+	// History lists the day with its report count and both preview views.
+	a.navigate(historyTab)
+	p := a.pages[historyTab]
+	var dates *control
+	for _, c := range p.controls {
+		if c.kind == ctlList {
+			dates = c
+			break
+		}
+	}
+	if cellText(dates, 0, 1) != "보고서 2" {
+		t.Fatal("report count", cellText(dates, 0, 1))
+	}
+	var buttons []string
+	for _, c := range p.controls {
+		if c.kind <= ctlTab {
+			buttons = append(buttons, c.text())
+			if c.kind == ctlPrimary {
+				t.Fatal("history has no primary action", c.text())
+			}
+		}
+	}
+	if !slices.Contains(buttons, historyOpenDay) || !slices.Contains(buttons, historyNotes) || !slices.Contains(buttons, historySaved) {
+		t.Fatal(buttons)
+	}
+}
+
+// Exercise actual child window rectangles without opening a visible desktop.
+func TestPageLayoutOnResize(t *testing.T) {
+	store, settings, dir := setupReport(t)
+	settings.FlowMode = domain.FlowDirect
+	a := headlessApp(t, store, settings, dir, true)
+	a.draft = exportDraft(t, store, settings)
+	for _, tab := range []int{0, settingsTab, flowTab, reviewTab, historyTab} {
+		a.navigate(tab)
+		p := a.pages[tab]
+		for _, size := range []win.SIZE{{Cx: refW, Cy: refH}, {Cx: 1000, Cy: 580}, {Cx: 1920, Cy: 1009}} {
+			check(t, a.main.SetWindowPos(0, win.POINT{}, size, co.SWP_NOMOVE|co.SWP_NOZORDER|co.SWP_NOACTIVATE))
+			a.setFont()
+			p.layout()
+			for group := 1; group <= map[int]int{0: 1, settingsTab: 6, flowTab: 1, reviewTab: 2, historyTab: 1}[tab]; group++ {
+				p.show(group)
+				checkControlBounds(t, p)
+			}
+		}
+	}
+}
+
+func checkControlBounds(t *testing.T, p *page) {
+	t.Helper()
+	client, err := p.main.GetClientRect()
+	check(t, err)
+	origin := win.POINT{}
+	check(t, p.main.ClientToScreenPt(&origin))
+	var boxes []win.RECT
+	for _, c := range p.controls {
+		if !p.shown(c.item) || c.chip && c.text() == "" {
+			continue
+		}
+		box, err := c.GetWindowRect()
+		check(t, err)
+		if box.Left < origin.X || box.Top < origin.Y || box.Right > origin.X+client.Right || box.Bottom > origin.Y+client.Bottom-p.px(footerH) {
+			t.Fatalf("tab %d group %d client %v: control outside content %v", p.tab, p.active, client, box)
+		}
+		for _, other := range boxes {
+			if max(box.Left, other.Left) < min(box.Right, other.Right) && max(box.Top, other.Top) < min(box.Bottom, other.Bottom) {
+				t.Fatalf("tab %d group %d client %v: overlapping controls %v and %v", p.tab, p.active, client, box, other)
+			}
+		}
+		boxes = append(boxes, box)
+	}
+}
+
 // TestDesktopReport is opt-in because it drives a visible Windows application.
 // Set SHW_TEST_EXE to the absolute path of the release binary.
 func TestDesktopReport(t *testing.T) {
@@ -127,6 +464,8 @@ func TestDesktopReport(t *testing.T) {
 	}
 	trapDesktopHTTP(t)
 	s, _, dir := setupReport(t)
+	// Only direct mode exposes the Flow credential on the settings page.
+	check(t, s.UpdateSettings(func(v *domain.AppSettings) { v.FlowMode = domain.FlowDirect }))
 	cmd := exec.Command(exe, "--data-dir", dir)
 	check(t, cmd.Start())
 	var main win.HWND
@@ -195,7 +534,9 @@ func TestDesktopReport(t *testing.T) {
 		send(edits[i], co.EM_REPLACESEL, 1, uintptr(unsafe.Pointer(buf)))
 	}
 	tab := func(index int) {
-		dpi := main.GetDpiForWindow()
+		client, err := main.GetClientRect()
+		check(t, err)
+		dpi := min(main.GetDpiForWindow(), int(client.Right)*96/refW, int(client.Bottom)*96/(refH-20))
 		check(t, main.PostMessage(co.WM_LBUTTONUP, 0, win.LPARAM(((navTop+index*navH+navH/2)*dpi/96)<<16|80*dpi/96)))
 		time.Sleep(150 * time.Millisecond)
 	}
@@ -221,19 +562,28 @@ func TestDesktopReport(t *testing.T) {
 		check(t, err)
 		t.Logf("controls clear, window %dx%d, client %dx%d", bounds.Right-bounds.Left, bounds.Bottom-bounds.Top, client.Right, client.Bottom)
 	}
+	shownButton := func(title string) bool {
+		for _, w := range controls("Button") {
+			if txt, _ := w.GetWindowText(); txt == title {
+				return true
+			}
+		}
+		return false
+	}
+	// Isolated Flow shows only the connection gate and its 설정 열기 button.
 	checkFlow := func() {
 		t.Helper()
 		tab(flowTab)
-		for _, tc := range []struct{ tab, action string }{{"캘린더", "일정 등록"}, {"채팅", "전송"}, {"프로젝트", "게시"}} {
-			click(tc.tab)
-			if enabled(button(tc.action)) || enabled(button("새로고침")) {
-				t.Fatal("external action enabled in isolated Flow", tc.tab)
-			}
-			if len(controls("SysListView32")) != 1 {
-				t.Fatal("Flow list visibility", tc.tab)
-			}
-			checkLayout()
+		button(flowOpenSettings)
+		if len(controls("SysListView32")) != 0 || len(controls("Edit")) != 0 {
+			t.Fatal("Flow content shown without a connection")
 		}
+		for _, name := range []string{"캘린더", "채팅", "프로젝트", "일정 등록", "전송", "게시", "\ue72c"} {
+			if shownButton(name) {
+				t.Fatal("external action shown in isolated Flow", name)
+			}
+		}
+		checkLayout()
 	}
 	hasStatus := func(want string) bool {
 		for _, w := range controls("Static") {
@@ -284,6 +634,12 @@ func TestDesktopReport(t *testing.T) {
 	if task != "Edited task" {
 		t.Fatalf("edited cell = %q", task)
 	}
+	// The saved state offers the folder and the history entry.
+	button(reviewHistory)
+	if shownButton(exportHistoryRetry) {
+		t.Fatal("history not recorded")
+	}
+	checkLayout()
 	tab(1)
 	button("+ 새 루틴")
 	write(0, "Routine")
@@ -334,6 +690,9 @@ func TestDesktopReport(t *testing.T) {
 	checkFlow()
 	tab(historyTab)
 	button("폴더 열기")
+	button(historyOpenDay)
+	click(historySaved)
+	checkLayout()
 	tab(settingsTab)
 	click("템플릿")
 	button("검사")
@@ -391,6 +750,8 @@ func TestDesktopReport(t *testing.T) {
 		t.Fatal("unmasked Flow key")
 	}
 	write(2, "synthetic-flow")
+	click("저장") // Avoid leaving a dirty form during the navigation checks.
+	wait("saved credentials", func() bool { return hasStatus(settingsSaved) })
 	check(t, main.PostMessage(co.WM_SYSCOMMAND, 0xf030, 0))
 	wait("maximize", main.IsZoomed)
 	time.Sleep(200 * time.Millisecond)
@@ -440,8 +801,10 @@ func TestDesktopReport(t *testing.T) {
 	click("업데이트")
 	button("업데이트 확인")
 	click("일반")
+	// Close to tray is off by default; this click turns it on.
 	click("닫을 때 트레이로 보내기")
 	// Simulate a pull committed while the form still shows old values.
+	check(t, os.WriteFile(filepath.Join(dir, "synced.md"), []byte("# Synced"), 0600))
 	check(t, s.UpdateSettings(func(v *domain.AppSettings) {
 		v.AuthorName, v.HireDate = "synced", "2020-01-02"
 		v.PersonalTemplatePath = filepath.Join(dir, "synced.md")
@@ -449,7 +812,7 @@ func TestDesktopReport(t *testing.T) {
 	click("저장")
 	wait("settings", func() bool {
 		settings, err := s.Settings()
-		return err == nil && !settings.CloseToTray && !settings.StartupInitialized &&
+		return err == nil && settings.CloseToTray && settings.StartHiddenInTray && !settings.StartupInitialized &&
 			settings.AuthorName == "synced" && settings.HireDate == "2020-01-02" &&
 			settings.PersonalTemplatePath == filepath.Join(dir, "synced.md") &&
 			settings.AIProvider == "gemini" && settings.AIModel == "gemini-4-hydrogen"

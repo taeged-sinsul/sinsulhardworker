@@ -89,7 +89,7 @@ func stripListMarker(line string) string {
 		if i := strings.IndexAny(s, ".)"); i > 0 && i <= 3 && isDigits(s[:i]) && len(s) > i+1 && s[i+1] == ' ' {
 			s, changed = strings.TrimSpace(s[i+1:]), true
 		}
-		for _, cb := range []string{"[ ]", "[O]", "[o]", "[x]", "[X]", "[v]", "[V]", "[-]"} {
+		for _, cb := range []string{"[ ]", "[O]", "[o]", "[x]", "[X]", "[v]", "[V]", "[-]", "[✓]", "[]"} {
 			if strings.HasPrefix(s, cb+" ") || s == cb {
 				s, changed = strings.TrimSpace(s[len(cb):]), true
 			}
@@ -156,20 +156,23 @@ func (c PrivacyConfig) Split(text string) PrivacySplit {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	var safe []string
 	res := PrivacySplit{cfg: c}
-	inBlock := false
+	depth := 0
 	parentIndent := -1
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
+		content := stripListMarker(line)
 		switch {
-		case inBlock:
+		case strings.EqualFold(content, c.BlockStart):
+			depth++
 			res.Private = append(res.Private, line)
-			if strings.EqualFold(trimmed, c.BlockEnd) {
-				inBlock = false
-			}
 			continue
-		case strings.EqualFold(trimmed, c.BlockStart):
-			inBlock = true
-			parentIndent = -1
+		case strings.EqualFold(content, c.BlockEnd):
+			if depth > 0 {
+				depth--
+			}
+			res.Private = append(res.Private, line)
+			continue
+		case depth > 0:
 			res.Private = append(res.Private, line)
 			continue
 		}

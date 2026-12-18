@@ -6,9 +6,70 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/rodrigocfd/windigo/co"
 	"github.com/rodrigocfd/windigo/win"
 	"golang.org/x/sys/windows"
 )
+
+// question is a three-way choice with explicit button labels. yes and no
+// answer co.ID_YES and co.ID_NO; the dialog always offers 취소 (co.ID_CANCEL).
+type question struct {
+	instruction, content string // task dialog text
+	yes, no              string // button labels
+	fallback             string // message box text when task dialogs are unavailable
+}
+
+// taskDialogProc is looked up without windigo, which panics when the loaded
+// comctl32 predates task dialogs (no common controls v6 manifest).
+var taskDialogProc = windows.NewLazySystemDLL("comctl32.dll").NewProc("TaskDialogIndirect")
+
+// choose asks q and returns co.ID_YES, co.ID_NO or co.ID_CANCEL. Tests answer
+// through a.dialog with q.fallback. It returns co.ID_CANCEL when nobody can
+// answer.
+func (a *app) choose(q question) co.ID {
+	if a.dialog != nil {
+		return a.dialog(q.fallback, co.MB_YESNOCANCEL)
+	}
+	if !a.main.IsWindowVisible() || a.main.IsIconic() {
+		return co.ID_CANCEL
+	}
+	if id, ok := a.taskDialog(q); ok {
+		return id
+	}
+	id, _ := a.main.MessageBox(q.fallback, "SinsulHardWorker", co.MB_YESNOCANCEL|co.MB_ICONQUESTION)
+	return id
+}
+
+// taskDialog shows q as a task dialog with command buttons. ok is false when
+// task dialogs are unavailable, so the caller falls back to a message box.
+func (a *app) taskDialog(q question) (id co.ID, ok bool) {
+	if taskDialogProc.Find() != nil {
+		return 0, false
+	}
+	defer func() {
+		if recover() != nil {
+			id, ok = 0, false
+		}
+	}()
+	id, err := win.TaskDialogIndirect(&win.TASKDIALOGCONFIG{
+		HwndParent:      a.main,
+		HInstance:       a.instance,
+		Flags:           co.TDF_ALLOW_DIALOG_CANCELLATION | co.TDF_POSITION_RELATIVE_TO_WINDOW,
+		CommonButtons:   co.TDCBF_CANCEL,
+		WindowTitle:     "SinsulHardWorker",
+		MainInstruction: q.instruction,
+		Content:         q.content,
+		Buttons: []win.TASKDIALOG_BUTTON{
+			{Id: co.ID_YES, Text: q.yes},
+			{Id: co.ID_NO, Text: q.no},
+		},
+		DefaultButtonId: uint16(co.ID_YES),
+	})
+	if err != nil || id == 0 {
+		return 0, false
+	}
+	return id, true
+}
 
 var (
 	comdlg32         = windows.NewLazySystemDLL("comdlg32.dll")

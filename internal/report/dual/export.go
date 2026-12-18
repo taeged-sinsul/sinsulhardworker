@@ -1,6 +1,7 @@
 package dual
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -38,6 +39,9 @@ type ExportOptions struct {
 
 // ExportResult lists what was written.
 type ExportResult struct {
+	ExportID       string         `json:"exportId"`
+	WorkDate       string         `json:"workDate"`
+	GeneratedAt    time.Time      `json:"generatedAt"`
 	Dir            string         `json:"dir"`
 	PersonalPath   string         `json:"personalPath"`
 	CompanyPath    string         `json:"companyPath"`
@@ -99,6 +103,7 @@ func or(v, def string) string {
 // <OutputRootDir>/<FolderPattern>/. All three are staged, validated and then
 // committed under one shared collision suffix; any failure rolls back the
 // files already committed. Existing files are never overwritten.
+// Record the result using ExportID, then acknowledge it with CompletePendingExport.
 func Export(d *DualDraft, o ExportOptions) (*ExportResult, error) {
 	if d == nil {
 		return nil, errors.New("dual: nil draft")
@@ -131,8 +136,12 @@ func Export(d *DualDraft, o ExportOptions) (*ExportResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(o.OutputRootDir, sub)
-	res := &ExportResult{Dir: dir}
+	root, err := filepath.Abs(o.OutputRootDir)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(root, sub)
+	res := &ExportResult{Dir: dir, ExportID: rand.Text(), WorkDate: d.Date.Format(time.DateOnly), GeneratedAt: now().UTC()}
 
 	// Build and validate every payload before touching the destination.
 	san := xlsx.DefaultSanitize()
@@ -149,9 +158,6 @@ func Export(d *DualDraft, o ExportOptions) (*ExportResult, error) {
 		return nil, errors.New("dual: personal markdown is empty")
 	}
 
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
 	policy := o.OnExists
 	if policy == "" {
 		policy = xlsx.OnExistsSuffix
@@ -176,58 +182,27 @@ func Export(d *DualDraft, o ExportOptions) (*ExportResult, error) {
 			continue
 		}
 		sc := CompanySidecar{
-			Schema: SidecarSchema, Date: d.Date.Format(time.DateOnly), Author: d.Author,
+			Schema: SidecarSchema, Date: res.WorkDate, Author: d.Author,
+			PersonalFile: filepath.Base(final[0]), PersonalSHA256: sum(md), ExportID: res.ExportID, ExportIndex: n,
 			CompanyFile: filepath.Base(final[1]), CompanySHA256: sum(patch.Data),
-			ColumnDMode: d.Mapping.ColumnDMode, Report: d.Company, GeneratedAt: now().UTC(),
+			ColumnDMode: d.Mapping.ColumnDMode, Report: d.Company, GeneratedAt: res.GeneratedAt,
 		}
 		scData, err := json.MarshalIndent(sc, "", "  ")
 		if err != nil {
 			return nil, err
 		}
-		committed, err := commitAll(final, [][]byte{md, patch.Data, scData})
-		if errors.Is(err, xlsx.ErrExists) && policy != xlsx.OnExistsFail {
-			continue // lost a race; try the next shared suffix
+		res.PersonalPath, res.CompanyPath, res.SidecarPath = final[0], final[1], final[2]
+		res.PersonalSHA256, res.CompanySHA256, res.SidecarSHA256 = sc.PersonalSHA256, sc.CompanySHA256, sum(scData)
+		err = publishExport(root, *res, [][]byte{md, patch.Data, scData})
+		if err == xlsx.ErrExists && policy != xlsx.OnExistsFail {
+			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		res.PersonalPath, res.CompanyPath, res.SidecarPath = committed[0], committed[1], committed[2]
-		res.PersonalSHA256, res.CompanySHA256, res.SidecarSHA256 = sum(md), sum(patch.Data), sum(scData)
 		return res, nil
 	}
 	return nil, fmt.Errorf("dual: no free file names in %s", dir)
-}
-
-// commitAll stages every file, then commits each without overwriting; on any
-// error the already committed files and remaining temp files are removed.
-func commitAll(paths []string, data [][]byte) ([]string, error) {
-	var tmps []string
-	cleanup := func() {
-		for _, t := range tmps {
-			os.Remove(t)
-		}
-	}
-	for i, p := range paths {
-		t, err := xlsx.StageFile(p, data[i])
-		if err != nil {
-			cleanup()
-			return nil, err
-		}
-		tmps = append(tmps, t)
-	}
-	var done []string
-	for i, p := range paths {
-		got, err := xlsx.CommitStaged(tmps[i], p, xlsx.OnExistsFail)
-		if err != nil {
-			for _, f := range done {
-				os.Remove(f)
-			}
-			cleanup()
-			return nil, err
-		}
-		done = append(done, got)
-	}
-	return done, nil
 }
 
 func companyData(d *DualDraft) xlsx.ReportData {

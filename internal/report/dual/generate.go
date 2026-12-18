@@ -176,27 +176,40 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 		d.DayNumber = n
 	}
 
-	prevText, prevName := in.PreviousJournal, in.PreviousPath
-	if prevText == "" && in.JournalRoot != "" {
-		j, err := markdown.FindLatestJournal(in.JournalRoot, in.Date)
-		switch {
-		case err == nil:
-			b, err := os.ReadFile(j.Path)
-			if err != nil {
-				return nil, err
-			}
-			prevText, prevName, d.PreviousJournalPath = string(b), filepath.Base(j.Path), j.Path
-		case errors.Is(err, markdown.ErrNoJournal):
-			warn("no_previous_journal", SeverityInfo, "", "no earlier journal found; starting a fresh ledger")
-		default:
+	cfg := ai.DefaultPrivacyConfig()
+	if in.Privacy != nil {
+		cfg = *in.Privacy
+	}
+	prevText, prevName, sc := in.PreviousJournal, in.PreviousPath, in.PreviousSidecar
+	if in.JournalRoot != "" && (prevText == "" || sc == nil) {
+		pair, err := resolvePrevious(in.JournalRoot, in.Author, in.Date)
+		if err != nil {
 			return nil, err
 		}
+		if sc == nil {
+			sc = pair.sidecar
+		}
+		if prevText == "" {
+			if pair.journal.Path == "" {
+				warn("no_previous_journal", SeverityInfo, "", "no earlier journal found; starting a fresh ledger")
+			} else {
+				b, err := os.ReadFile(pair.journal.Path)
+				if err != nil {
+					return nil, err
+				}
+				prevText, prevName, d.PreviousJournalPath = string(b), filepath.Base(pair.journal.Path), pair.journal.Path
+			}
+		}
 	}
-	prev := markdown.ParseJournal(prevText)
-	d.CarryOver = prev.CarryOver()
+	previous := ai.SplitPreviousJournal(prevText, cfg)
+	safePrev := previous.Safe
+	d.CarryOver = markdown.ParseJournal(safePrev).CarryOver()
 	ledger := markdown.OvertimeLedger{Month: in.Date.Format("2006-01")}
 	if prevText != "" {
-		ledger, _ = prev.Overtime.Advance(in.Date, filepath.Base(prevName))
+		// Preserve notes in the local ledger, but never interpret a table pasted
+		// inside the locally appended private section as overtime.
+		localBody, _, _ := strings.Cut(prevText, ai.WithheldHeading)
+		ledger, _ = markdown.ParseOvertimeLedger(localBody).Advance(in.Date, filepath.Base(prevName))
 	}
 	if in.Overtime != nil {
 		row := *in.Overtime
@@ -210,24 +223,24 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 	d.Overtime = ledger
 	d.RolloverSummary = ledger.RolloverSummary()
 
-	sc := in.PreviousSidecar
-	if sc == nil && in.JournalRoot != "" {
-		var err error
-		if sc, _, err = FindLatestSidecar(in.JournalRoot, in.Date); err != nil {
-			return nil, err
-		}
-	}
-	if sc != nil {
-		d.CarryCandidates = append([]ai.ReportRow(nil), sc.Report.Tomorrow...)
-	}
-
-	// --- privacy split ---
-	cfg := ai.DefaultPrivacyConfig()
-	if in.Privacy != nil {
-		cfg = *in.Privacy
-	}
 	wc, split := ai.BuildWorkContext(in.Date.Format(time.DateOnly), in.RawNotes, in.Items, cfg)
 	d.privacy, d.hasPrivacy, d.context = split, true, wc
+	if sc != nil {
+		for _, row := range sc.Report.Tomorrow {
+			fields := (ai.CompanyReport{Tomorrow: []ai.ReportRow{row}}).Fields()
+			safe := len(split.DetectLeaks(fields)) == 0 && len(previous.DetectLeaks(fields)) == 0
+			for _, field := range fields {
+				if ai.SanitizePreviousJournal(field, cfg) != strings.TrimSpace(strings.ReplaceAll(field, "\r\n", "\n")) {
+					safe = false
+					break
+				}
+			}
+			if safe {
+				d.CarryCandidates = append(d.CarryCandidates, row)
+			}
+		}
+	}
+	providerLedger := ledger.ForProvider()
 
 	// --- two parallel AI calls ---
 	slots := ai.SlotCapacity{
@@ -240,16 +253,32 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 		carryText = append(carryText, c.Text)
 	}
 	personalIn := ai.PersonalInput{
-		Date: in.Date.Format(time.DateOnly), Weekday: d.Weekday, DayNumber: d.DayNumber, RolloverSummary: d.RolloverSummary,
-		RawNotes: in.RawNotes, Items: in.Items, CarryOver: carryText, PreviousJournal: prevText, Template: in.PersonalTemplate,
-		OvertimeSection: ledger.Render(), OvertimeMinutes: ledger.ConfirmedTotal(), Privacy: &cfg,
+		Date: in.Date.Format(time.DateOnly), Weekday: d.Weekday, DayNumber: d.DayNumber, RolloverSummary: providerLedger.RolloverSummary(),
+		RawNotes: in.RawNotes, Items: in.Items, CarryOver: carryText, PreviousJournal: safePrev, Template: in.PersonalTemplate,
+		OvertimeSection: providerLedger.Render(), OvertimeMinutes: ledger.ConfirmedTotal(), Privacy: &cfg,
 	}
 	offlineJournal := func() string {
-		j := markdown.BuildJournal(offlineJournalData(in, d))
-		if in.PersonalTemplate != "" {
-			return markdown.ApplyTemplate(in.PersonalTemplate, j)
+		safe, withheld := ai.RedactPersonal(personalIn, cfg)
+		local := in
+		local.RawNotes, local.Items = safe.RawNotes, safe.Items
+		// Long-term fields gain labels and headings when rendered. Apply
+		// privacy rules before those prefixes obscure the original markers.
+		local.LongTerm = nil
+		for _, task := range in.LongTerm {
+			fields := []string{task.Title, task.StartDate, task.DueDate, task.Status, task.NextAction, task.FollowUp}
+			raw := strings.Join(fields, "\n")
+			if cfg.Split(raw).Removed > 0 {
+				withheld = append(withheld, cfg.WithheldLines(strings.Split(raw, "\n"))...)
+				continue
+			}
+			local.LongTerm = append(local.LongTerm, task)
 		}
-		return markdown.Render(j)
+		j := markdown.BuildJournal(offlineJournalData(local, d))
+		md := markdown.Render(j)
+		if in.PersonalTemplate != "" {
+			md = markdown.ApplyTemplate(safe.Template, j)
+		}
+		return ai.AppendWithheld(md, withheld)
 	}
 
 	var (
@@ -320,6 +349,10 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 // enforceLedger makes section 7 the deterministic ledger. A custom template
 // without a section 7 heading is left as-is.
 func enforceLedger(md string, l markdown.OvertimeLedger, custom bool) string {
+	// Change only the provider body, even if a local note contains a section 7 heading.
+	if body, tail, found := strings.Cut(md, "\n"+ai.WithheldHeading+"\n"); found {
+		return strings.TrimRight(enforceLedger(body, l, custom), "\n") + "\n\n" + ai.WithheldHeading + "\n" + tail
+	}
 	if _, ok := markdown.SectionBody(md, "7"); ok || !custom {
 		return markdown.ReplaceSection(md, "7", markdown.DefaultSectionTitles[6], l.Render())
 	}

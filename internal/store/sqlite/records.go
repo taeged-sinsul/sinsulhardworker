@@ -1,7 +1,10 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
+	"errors"
+	"strings"
 	"time"
 
 	"sinsulhardworker/internal/domain"
@@ -111,12 +114,50 @@ func (s *Store) SaveReportExportRecord(v domain.ReportExportRecord) (int64, erro
 		v.WorkDate, v.OutputDir, v.PersonalPath, v.CompanyPath, v.PersonalSHA256, v.CompanySHA256, at, v.ID)
 }
 
+// SaveReportExportRecordOnce records a durable export and its sync operation
+// atomically. A retry must describe the same export, even after a soft delete.
+func (s *Store) SaveReportExportRecordOnce(ctx context.Context, v domain.ReportExportRecord) (int64, error) {
+	if strings.TrimSpace(v.UID) == "" {
+		return 0, errors.New("report export UID is required")
+	}
+	if _, err := time.Parse(time.DateOnly, v.WorkDate); err != nil {
+		return 0, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	at := v.CreatedAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	var id int64
+	err = tx.QueryRowContext(ctx, `INSERT INTO report_exports(uid,work_date,output_dir,personal_path,company_path,personal_sha256,company_sha256,created_at)
+ VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO NOTHING RETURNING id`, v.UID, v.WorkDate, v.OutputDir, v.PersonalPath, v.CompanyPath, v.PersonalSHA256, v.CompanySHA256, at.UnixMilli()).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		var created int64
+		err = tx.QueryRowContext(ctx, `SELECT id,created_at FROM report_exports WHERE uid=? AND work_date=? AND output_dir=? AND personal_path=? AND company_path=? AND personal_sha256=? AND company_sha256=?`, v.UID, v.WorkDate, v.OutputDir, v.PersonalPath, v.CompanyPath, v.PersonalSHA256, v.CompanySHA256).Scan(&id, &created)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !v.CreatedAt.IsZero() && created != v.CreatedAt.UnixMilli() {
+			return 0, errors.New("report export UID conflicts with existing metadata")
+		}
+		if err != nil {
+			return 0, err
+		}
+		return id, tx.Commit()
+	}
+	if err != nil {
+		return 0, err
+	}
+	return id, commitChange(tx, domain.EntityReportExport, "create", id)
+}
+
 func (s *Store) ReportExports(date string) ([]domain.ReportExportRecord, error) {
-	return collect(s, `SELECT id,work_date,output_dir,personal_path,company_path,personal_sha256,company_sha256,created_at
+	return collect(s, `SELECT id,coalesce(uid,''),work_date,output_dir,personal_path,company_path,personal_sha256,company_sha256,created_at
  FROM report_exports WHERE work_date=? AND deleted_at='' ORDER BY id`, func(row scanner) (domain.ReportExportRecord, error) {
 		var v domain.ReportExportRecord
 		var at int64
-		err := row.Scan(&v.ID, &v.WorkDate, &v.OutputDir, &v.PersonalPath, &v.CompanyPath, &v.PersonalSHA256, &v.CompanySHA256, &at)
+		err := row.Scan(&v.ID, &v.UID, &v.WorkDate, &v.OutputDir, &v.PersonalPath, &v.CompanyPath, &v.PersonalSHA256, &v.CompanySHA256, &at)
 		v.CreatedAt = time.UnixMilli(at)
 		return v, err
 	}, date)

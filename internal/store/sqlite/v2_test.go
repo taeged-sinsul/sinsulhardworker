@@ -220,10 +220,12 @@ func TestLocalSettingsAndSecrets(t *testing.T) {
 	check(t, err)
 	defaults := domain.Defaults()
 	defaults.DeviceID = v.DeviceID
-	if v.DeviceID == "" || v != defaults || !v.StartWithWindows || !v.CloseToTray || !v.StartHiddenInTray || !v.AutoCheckUpdates || v.AlarmEscalateMinutes != 10 || v.CompanyTodayColDMode != "time_of_day" {
+	if v.DeviceID == "" || v != defaults || v.StartWithWindows || v.CloseToTray || !v.MinimizeToTray || !v.TrayIcon || !v.StartHiddenInTray || v.StartupInitialized ||
+		!v.AutoCheckUpdates || v.AlarmEscalateMinutes != 10 || v.CompanyTodayColDMode != "time_of_day" {
 		t.Fatal(v)
 	}
-	v.StartWithWindows = false
+	// Explicit opt-ins survive a round trip over the new defaults.
+	v.StartWithWindows, v.CloseToTray = true, true
 	v.StartupInitialized = true
 	check(t, s.SaveSettings(v))
 	saved, err := s.Settings()

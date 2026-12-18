@@ -44,12 +44,8 @@ func StageFile(path string, data []byte) (string, error) {
 	if _, err = tmp.Write(data); err == nil {
 		err = tmp.Sync()
 	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(name)
-		return "", err
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return "", errors.Join(err, os.Remove(name))
 	}
 	return name, nil
 }

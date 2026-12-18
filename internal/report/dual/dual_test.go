@@ -96,7 +96,8 @@ const prevJournal = `# 2026-12-15 (화) 업무일지 · Day 15
 
 func seedPrevious(t *testing.T, root string) {
 	write(t, filepath.Join(root, "261215_업무일지", "2026-12-15.md"), prevJournal)
-	sc := CompanySidecar{Schema: SidecarSchema, Date: "2026-12-15", Report: ai.CompanyReport{
+	write(t, filepath.Join(root, "261215_업무일지", "일일업무보고_작성자_261215.xlsx"), "previous workbook")
+	sc := CompanySidecar{Author: "작성자", CompanyFile: "일일업무보고_작성자_261215.xlsx", CompanySHA256: sum([]byte("previous workbook")), Schema: SidecarSchema, Date: "2026-12-15", Report: ai.CompanyReport{
 		Tomorrow: []ai.ReportRow{{Task: "배포 준비"}, {Task: "문서 검토"}},
 	}}
 	b, _ := json.Marshal(sc)
@@ -140,17 +141,30 @@ func TestGenerateAndExportDual(t *testing.T) {
 	if len(calls) != 2 {
 		t.Fatalf("calls = %d", len(calls))
 	}
+	counts := map[string]int{}
 	for _, c := range calls {
+		counts[c.SchemaName]++
 		private := strings.Contains(c.Prompt, "치과") || strings.Contains(c.Prompt, "가계부") || strings.Contains(c.Prompt, "은행")
 		if c.SchemaName == "company_daily_report" && private {
 			t.Error("company call received private notes")
 		}
-		if c.SchemaName == "personal_journal" && !private {
-			t.Error("personal call must receive the full raw notes")
+		if c.SchemaName == "personal_journal" && (private || !strings.Contains(c.Prompt, "배포 준비 완료") || !strings.Contains(c.Prompt, "회의 자료 작성")) {
+			t.Error("personal prompt leaked private content or lost public evidence")
 		}
 		if c.SchemaName == "company_daily_report" && !strings.Contains(c.Prompt, "문서 검토") {
 			t.Error("carry candidates missing from the company call")
 		}
+	}
+	if counts["company_daily_report"] != 1 || counts["personal_journal"] != 1 {
+		t.Fatalf("schemas: %v", counts)
+	}
+	for _, v := range []string{ai.WithheldHeading, "치과 예약 변경", "가계부 정리", "은행 방문"} {
+		if !strings.Contains(d.PersonalMarkdown, v) {
+			t.Errorf("missing %q", v)
+		}
+	}
+	if strings.Contains(d.PersonalMarkdown, "---private---") || strings.Contains(d.PersonalMarkdown, "---end---") {
+		t.Error("raw delimiters in journal")
 	}
 	if d.DayNumber != 16 || d.Weekday != "수" || d.Counter(xlsx.TableToday) != "2/8" || d.Counter(xlsx.TableTomorrow) != "1/5" {
 		t.Fatalf("meta %d %s %v", d.DayNumber, d.Weekday, d.Counters)

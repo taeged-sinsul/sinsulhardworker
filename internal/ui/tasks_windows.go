@@ -26,14 +26,35 @@ func (a *app) flush() bool {
 		err = a.store.SaveDailyNote(domain.DailyNote{Date: a.day.Format(time.DateOnly), RawText: strings.ReplaceAll(raw, "\r\n", "\n")})
 	}
 	if err != nil {
-		a.setSaved("저장 실패")
-		a.fault(step("메모를 저장하지 못했습니다.", err))
+		a.setSaved(memoSaveFailed)
+		a.warn(step("메모를 저장하지 못했습니다.", err))
 		return false
 	}
 	a.dirty = false
 	a.triggerSync()
-	a.setSaved("저장됨")
+	a.setSaved(memoSaved)
 	return true
+}
+
+// savedInk is the color of the autosave caption: green once saved, red on
+// failure and muted while saving.
+func savedInk(saved string) int {
+	switch saved {
+	case memoSaveFailed:
+		return red
+	case memoSaving:
+		return muted
+	}
+	return okInk
+}
+
+// memoTitle names the scratchpad: 오늘의 메모 today, otherwise its date,
+// e.g. 메모 · 6월 1일 (월).
+func memoTitle(day, now time.Time) string {
+	if day.Format(time.DateOnly) == now.Format(time.DateOnly) {
+		return memoToday
+	}
+	return fmt.Sprintf("메모 · %d월 %d일 (%s)", int(day.Month()), day.Day(), markdown.KoreanWeekday(day))
 }
 func (a *app) switchDay(t time.Time) {
 	if !a.flush() {
@@ -52,7 +73,7 @@ func (a *app) switchDay(t time.Time) {
 	a.loading = true
 	a.note.set(n.RawText)
 	a.loading = false
-	a.setSaved("저장됨")
+	a.setSaved(memoSaved)
 	if a.tab == 0 && a.pages[0].refresh != nil {
 		a.pages[0].refresh()
 	}
@@ -69,19 +90,24 @@ func (p *page) journal() {
 	p.yb = 300
 	// Header: date navigation and the main action.
 	p.iconButton(248, 22, 34, "\ue76b", func() { p.switchDay(p.day.AddDate(0, 0, -1)) })
-	p.dynamic(290, 22, 178, 34, fontPage, ink, co.DT_CENTER, func() string { return dayLabel(p.day) })
-	p.iconButton(476, 22, 34, "\ue76c", func() { p.switchDay(p.day.AddDate(0, 0, 1)) })
-	p.button(518, 22, 60, "오늘", false, func() { p.switchDay(time.Now()) })
-	var resume *control
+	p.left(func() {
+		p.dynamic(290, 22, 210, 34, fontPage, ink, co.DT_CENTER, func() string { return dayLabel(p.day) })
+	})
+	p.iconButton(508, 22, 34, "\ue76c", func() { p.switchDay(p.day.AddDate(0, 0, 1)) })
+	p.button(550, 22, 60, "오늘", false, func() { p.switchDay(time.Now()) })
 	p.with(anchorRight, span{contentL, contentR}, func() {
-		resume = p.button(856, 22, 132, "초안 계속 편집", false, func() { p.navigate(reviewTab) })
-		p.button(1000, 22, 136, "일지 작성", true, p.generate)
+		// A draft under review is offered as a way back, never as a disabled button.
+		p.when(func() bool { return p.draft != nil }, func() {
+			p.infoButton(784, 22, 204, draftResume, func() { p.navigate(reviewTab) })
+		})
+		compose := p.button(1000, 22, 136, "일지 작성", true, p.generate)
+		compose.busyFn = func() bool { return p.busy }
 	})
 
 	// Scratchpad.
 	p.card(248, 76, 506, 574)
-	p.title(268, 90, 300, "오늘의 메모")
-	p.dynamic(534, 90, 200, 22, fontCaption, muted, co.DT_RIGHT, func() string { return p.saved })
+	p.dynamic(268, 90, 300, 22, fontSection, ink, 0, func() string { return memoTitle(p.day, time.Now()) })
+	p.toned(534, 90, 200, 22, fontCaption, co.DT_RIGHT, func() string { return p.saved }, func() int { return savedInk(p.saved) })
 	p.line(249, 122, 504)
 	p.note = p.notepad(258, 128, 486, 512, "")
 	p.note.change = func() {
@@ -89,58 +115,70 @@ func (p *page) journal() {
 			return
 		}
 		p.dirty = true
-		p.setSaved("저장 중…")
+		p.setSaved(memoSaving)
 		p.fail(p.main.SetTimer(saveTimer, 1000))
 	}
 	p.switchDay(p.day)
 
-	// Today's work.
+	// Today's work: three cards cardGap apart.
 	var items []domain.WorkItem
 	var done int
-	p.card(770, 76, 366, 574)
+	signal := false // a signal row is selected
+	p.card(770, 76, 366, 300)
 	p.title(790, 92, 200, "진행할 업무")
 	p.dynamic(990, 92, 126, 22, fontCaption, muted, co.DT_RIGHT, func() string { return fmt.Sprintf("%d건", len(items)) })
-	tasks := p.list(790, 122, 326, 206, []string{"시간", "업무"}, 72, 0)
+	tasks := p.list(790, 122, 326, 196, []string{"시간", "업무"}, 72, 0)
 	tasks.empty = "진행할 업무가 없습니다"
-	complete := p.button(790, 338, 80, "완료", false, func() {
+	tasks.columnTone = []int{muted}
+	complete := p.button(790, 328, 72, "완료", false, func() {
 		if i := tasks.selectedRow(); i >= 0 && i < len(items) {
 			p.complete(items[i])
 		}
 	})
-	snooze := p.button(878, 338, 110, "10분 미루기", false, func() {
+	snooze := p.ghost(870, 328, 104, "10분 미루기", func() {
 		if i := tasks.selectedRow(); i >= 0 && i < len(items) {
 			p.mutated(p.store.Snooze(items[i].ID, time.Now().Add(10*time.Minute)))
 		}
 	})
-	dismiss := p.button(996, 338, 120, "시그널 무시", false, func() {
-		if i := tasks.selectedRow(); i >= 0 && i < len(items) {
-			p.dismiss(items[i])
-		}
+	p.right(func() {
+		p.when(func() bool { return signal }, func() {
+			p.button(1004, 328, 112, "시그널 무시", false, func() {
+				if i := tasks.selectedRow(); i >= 0 && i < len(items) {
+					p.dismiss(items[i])
+				}
+			})
+		})
 	})
 	tasks.change = func() {
 		i := tasks.selectedRow()
-		dismiss.EnableWindow(i >= 0 && i < len(items) && items[i].Kind == domain.KindSignal)
+		if next := i >= 0 && i < len(items) && items[i].Kind == domain.KindSignal; next != signal {
+			signal = next
+			p.reshow()
+		}
 	}
-	p.line(771, 390, 364)
-	p.title(790, 404, 300, "단발성 업무 빠른 추가")
+	y := 76 + 300 + cardGap
+	p.card(770, y, 366, 100)
+	p.title(790, y+12, 300, "단발성 업무 빠른 추가")
 	var title *control
-	p.fill(func() { title = p.edit(790, 434, 170, fieldH, "").cue("업무 제목") })
+	p.fill(func() { title = p.edit(790, y+46, 170, fieldH, "").cue("업무 제목") })
 	var alarm *control
 	p.right(func() {
-		alarm = p.edit(968, 434, 72, fieldH, "").cue("HH:MM")
-		p.button(1048, 434, 68, "추가", true, func() {
+		alarm = p.edit(968, y+46, 72, fieldH, "").cue("HH:MM")
+		p.button(1048, y+46, 68, "추가", false, func() {
 			if p.addWork(title.value(), p.day.Format(time.DateOnly), alarm.value(), "") {
 				title.set("")
 				alarm.set("")
 			}
 		})
 	})
-	p.title(790, 488, 200, "완료 기록")
-	p.dynamic(990, 488, 126, 22, fontCaption, muted, co.DT_RIGHT, func() string { return fmt.Sprintf("%d건", done) })
-	timeline := p.list(790, 516, 326, 114, []string{"완료", "업무"}, 72, 0)
+	y += 100 + cardGap
+	p.card(770, y, 366, 650-y)
+	p.title(790, y+12, 200, "완료 기록")
+	p.dynamic(990, y+12, 126, 22, fontCaption, muted, co.DT_RIGHT, func() string { return fmt.Sprintf("%d건", done) })
+	timeline := p.list(790, y+40, 326, 650-y-54, []string{"완료", "업무"}, 72, 0)
 	timeline.empty = "아직 완료한 업무가 없습니다"
+	timeline.columnTone = []int{muted}
 	p.refresh = func() {
-		resume.EnableWindow(p.draft != nil)
 		target := p.opened
 		if i := tasks.selectedRow(); target == 0 && i >= 0 && i < len(items) {
 			target = items[i].ID
@@ -178,6 +216,8 @@ func (p *page) journal() {
 		}
 		done = len(rows)
 		timeline.rows(rows, -1)
+		// The draft pill and the signal action depend on state set elsewhere.
+		p.reshow()
 		p.main.InvalidateRect(nil, false)
 	}
 }
@@ -211,7 +251,7 @@ func (a *app) addWork(title, date, hhmm, note string) bool {
 	_, err = a.store.AddOneOff(title, note, now, due, notify)
 	a.mutated(err)
 	if err == nil {
-		a.message("단발성 업무를 추가했습니다.")
+		a.success(workAdded)
 	}
 	return err == nil
 }
@@ -426,7 +466,7 @@ func (p *page) routines() {
 				p.reconcile()
 				p.triggerSync()
 				p.refresh()
-				p.message("루틴을 삭제했습니다.")
+				p.success(routineDeleted)
 			}
 		})
 		p.button(1010, 602, 106, "저장", true, func() {
@@ -464,7 +504,7 @@ func (p *page) routines() {
 			p.reconcile()
 			p.triggerSync()
 			p.refresh()
-			p.message("루틴을 저장했습니다.")
+			p.success(routineSaved)
 		})
 	})
 	p.refresh = func() {
@@ -516,20 +556,50 @@ func (a *app) folder(path string) {
 	}
 }
 
+// historyCount is the muted report column of the dates list, e.g. 보고서 2.
+func historyCount(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(historyReports, n)
+}
+
+// historyNotesText is the 메모 · 완료 view of a day: the scratchpad, then
+// the work completed that day.
+func historyNotesText(note string, entries []domain.JournalEntry) string {
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(note))
+	if len(entries) > 0 {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString("완료한 업무")
+	}
+	for _, j := range entries {
+		b.WriteString("\n" + j.At.Format("15:04") + "   " + j.Title)
+		if j.Note != "" {
+			b.WriteString("  ·  " + j.Note)
+		}
+	}
+	return b.String()
+}
+
 // history lists recorded days on the left and previews the selected day.
 func (p *page) history() {
 	p.cols = []span{{contentL, 520}, {536, contentR}}
 	p.yb = 450
 	p.heading(248, 22, 400, "이력")
-	dates := p.list(248, 76, 272, 574, []string{"기록 날짜"}, 0)
+	dates := p.list(248, 76, 272, 574, []string{"기록 날짜", "보고서"}, 176, 0)
 	dates.empty = "아직 기록이 없습니다"
+	dates.columnTone = []int{0, muted}
 	var days []string
 	var exports []domain.ReportExportRecord
-	var journal string
+	var notes string
 	current := ""
+	saved := false // the preview shows the saved journal instead of the notes
 
 	p.card(536, 76, 600, 574)
-	p.dynamic(556, 92, 400, 22, fontCard, ink, 0, func() string {
+	p.dynamic(556, 92, 400, 22, fontSection, ink, 0, func() string {
 		if current == "" {
 			return "기록 미리보기"
 		}
@@ -542,9 +612,37 @@ func (p *page) history() {
 	p.text(556, 124, 300, 20, "저장한 보고서", fontCaption, muted)
 	reports := p.list(556, 148, 560, 120, []string{"저장 시각", "회사 보고서 파일"}, 92, 0)
 	reports.empty = "이 날짜에 저장한 보고서가 없습니다"
-	p.text(556, 282, 300, 20, "미리보기", fontCaption, muted)
-	preview := p.edit(556, 306, 560, 280, "", co.ES_READONLY)
-	view := p.button(556, 602, 110, "일지 보기", false, func() {
+	reports.columnTone = []int{muted}
+	preview := p.edit(556, 330, 560, 256, "", co.ES_READONLY)
+	var segments []*control
+	show := func() {
+		for i, s := range segments {
+			s.selected = (i == 1) == saved
+			s.InvalidateRect(nil, false)
+		}
+		if !saved {
+			preview.set(notes)
+			return
+		}
+		i := reports.selectedRow()
+		if i < 0 || i >= len(exports) {
+			preview.set(historyNoReport)
+			return
+		}
+		b, err := os.ReadFile(exports[i].PersonalPath)
+		if err != nil {
+			preview.set(friendlyErrorKO("저장한 개인 일지를 열 수 없습니다.", err))
+			return
+		}
+		preview.set(string(b))
+	}
+	// A two-segment toggle between the day's notes and the saved journal.
+	segments = p.tabBar(556, 282, 560, []string{historyNotes, historySaved}, []int{110, 110}, func(i int) {
+		saved = i == 1
+		show()
+	})
+	segments[0].selected = true
+	view := p.button(556, 602, 150, historyOpenDay, false, func() {
 		if i := dates.selectedRow(); i >= 0 && i < len(days) {
 			day, _ := time.ParseInLocation(time.DateOnly, days[i], time.Local)
 			p.switchDay(day)
@@ -553,30 +651,30 @@ func (p *page) history() {
 	})
 	var open *control
 	p.right(func() {
-		open = p.button(1006, 602, 110, "폴더 열기", true, func() {
+		open = p.button(1006, 602, 110, "폴더 열기", false, func() {
 			if i := reports.selectedRow(); i >= 0 && i < len(exports) {
 				p.folder(exports[i].OutputDir)
 			}
 		})
 	})
 	reports.change = func() {
-		i := reports.selectedRow()
-		open.EnableWindow(i >= 0)
-		text := journal
-		if i >= 0 && i < len(exports) {
-			if b, err := os.ReadFile(exports[i].PersonalPath); err == nil {
-				text += "\n\n──────────  저장한 개인 일지  ──────────\n\n" + string(b)
-			} else {
-				text += "\n\n(" + friendlyErrorKO("저장한 개인 일지를 열 수 없습니다.", err) + ")"
-			}
+		open.EnableWindow(reports.selectedRow() >= 0)
+		if saved {
+			show()
 		}
-		preview.set(text)
 	}
 	dates.change = func() {
 		i := dates.selectedRow()
 		if i < 0 || i >= len(days) {
+			current, notes, exports = "", "", nil
+			reports.rows(nil, -1)
+			open.EnableWindow(false)
+			view.EnableWindow(false)
+			show()
+			p.main.InvalidateRect(nil, false)
 			return
 		}
+		view.EnableWindow(true)
 		current = days[i]
 		day, _ := time.ParseInLocation(time.DateOnly, days[i], time.Local)
 		n, err := p.store.DailyNote(days[i])
@@ -584,21 +682,12 @@ func (p *page) history() {
 			p.fault(step("메모를 불러오지 못했습니다.", err))
 			return
 		}
-		journal = "[메모]\n" + n.RawText + "\n"
 		entries, err := p.store.History(day)
 		if err != nil {
 			p.fault(step("완료 기록을 불러오지 못했습니다.", err))
 			return
 		}
-		if len(entries) > 0 {
-			journal += "\n[완료한 업무]"
-		}
-		for _, j := range entries {
-			journal += "\n" + j.At.Format("15:04") + "   " + j.Title
-			if j.Note != "" {
-				journal += "  ·  " + j.Note
-			}
-		}
+		notes = historyNotesText(n.RawText, entries)
 		exports, err = p.store.ReportExports(days[i])
 		if err != nil {
 			p.fault(step("저장한 보고서 목록을 불러오지 못했습니다.", err))
@@ -610,6 +699,7 @@ func (p *page) history() {
 		}
 		reports.rows(rows, len(rows)-1)
 		reports.change()
+		show()
 		p.main.InvalidateRect(nil, false)
 	}
 	p.refresh = func() {
@@ -619,15 +709,23 @@ func (p *page) history() {
 			p.fault(step("이력을 불러오지 못했습니다.", err))
 			return
 		}
+		selection := 0
 		var rows [][]string
-		for _, day := range days {
+		for i, day := range days {
+			if day == current {
+				selection = i
+			}
 			label := day
 			if t, err := time.ParseInLocation(time.DateOnly, day, time.Local); err == nil {
 				label = dayLabel(t)
 			}
-			rows = append(rows, []string{label})
+			count := 0
+			if list, err := p.store.ReportExports(day); err == nil {
+				count = len(list)
+			}
+			rows = append(rows, []string{label, historyCount(count)})
 		}
-		dates.rows(rows, 0)
+		dates.rows(rows, selection)
 		open.EnableWindow(false)
 		view.EnableWindow(len(days) > 0)
 		dates.change()

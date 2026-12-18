@@ -132,18 +132,22 @@ func run() error {
 		settings.OutputRootDir = filepath.Join(dir, "reports")
 	}
 	if *startup != "" {
-		if err = settings.ApplyStartup(platform.Startup{ShowWindow: !settings.StartHiddenInTray}, *startup == "on"); err != nil {
+		if err = settings.ApplyStartup(platform.Startup{}, *startup == "on"); err != nil {
 			return err
 		}
 		return store.SaveSettings(settings)
 	}
 	if !isolated && !add && !settings.StartupInitialized {
-		if err = platform.InitializeStartup(&settings, platform.Startup{ShowWindow: !settings.StartHiddenInTray}); err != nil {
+		if err = platform.InitializeStartup(&settings, platform.Startup{}); err != nil {
 			return err
 		}
 		if err = store.SaveSettings(settings); err != nil {
 			return err
 		}
+	} else if !isolated && !add {
+		// Best effort: a stale entry from an older build only opens the window
+		// at login, so a registry failure must not block the launch.
+		_ = platform.NormalizeStartup(settings, platform.Startup{})
 	}
 	if add {
 		item, err := domain.NewOneOff(*title, *received, *due, time.Now())

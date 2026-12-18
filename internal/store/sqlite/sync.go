@@ -182,6 +182,8 @@ func NewUploadDir(parent string) (string, func(), error) {
 
 // CreateUploadSnapshot vacuums the sanitized copy a second time so even
 // freelist pages cannot contain deleted DPAPI ciphertext or local settings.
+// Pending export manifests stay outside SQLite. Only the shared report UID,
+// hashes and timestamps survive here. All local export paths are scrubbed.
 func (s *Store) CreateUploadSnapshot(path string) error {
 	temp := path + ".local"
 	if _, err := s.db.Exec("VACUUM INTO ?", temp); err != nil {

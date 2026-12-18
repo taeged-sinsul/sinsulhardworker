@@ -38,8 +38,8 @@ func TestImportedTemplatesSurviveDeletedOriginals(t *testing.T) {
 
 	managed, err := importTemplates(dataDir, personal, company)
 	check(t, err)
-	if !managed.changed {
-		t.Fatal("new copies not reported")
+	if managed.changed != [2]bool{true, true} {
+		t.Fatal("new copies not reported per kind", managed.changed)
 	}
 	for i, kind := range []string{syncengine.PersonalTemplate, syncengine.CompanyTemplate} {
 		if filepath.Dir(managed.paths[i]) != filepath.Join(dataDir, "templates") || !strings.HasPrefix(filepath.Base(managed.paths[i]), kind+"-") {
@@ -76,7 +76,7 @@ func TestImportedTemplatesSurviveDeletedOriginals(t *testing.T) {
 	// Saving again with the managed paths is a no-op.
 	again, err := importTemplates(dataDir, settings.PersonalTemplatePath, settings.CompanyTemplatePath)
 	check(t, err)
-	if again.changed || again.paths != managed.paths {
+	if again.anyChanged() || again.uploads(settings.PersonalTemplatePath, settings.CompanyTemplatePath) != nil || again.paths != managed.paths {
 		t.Fatal("re-save copied again", again)
 	}
 	// A path a pull changed after the form was shown wins over the form.
@@ -282,6 +282,10 @@ func TestSettingsSaveUploadsManagedTemplates(t *testing.T) {
 	if notice() != templateUploadFailed || !strings.HasPrefix(a.status, templateUploadContext) {
 		t.Fatal("failure notice", notice(), a.status)
 	}
+	// A failed upload after a local save is a warning, not an error.
+	if page().notice.tone != toneWarn || a.statusTone != toneWarn {
+		t.Fatal("failure tone", page().notice.tone, a.statusTone)
+	}
 	assertKorean(t, a.status)
 
 	// An unreadable source aborts the save and keeps the previous settings.
@@ -293,4 +297,69 @@ func TestSettingsSaveUploadsManagedTemplates(t *testing.T) {
 	if a.status != "개인 템플릿을 앱 폴더에 저장하지 못했습니다. 지정한 파일 또는 폴더를 찾을 수 없습니다." {
 		t.Fatal(a.status)
 	}
+	// The refused save marks the input inline and turns the chip red.
+	if !edit(0).invalid || edit(0).invalidText == "" || page().notice.tone != toneError || notice() != saveFailedChip {
+		t.Fatal("inline failure", edit(0).invalid, notice())
+	}
+	edit(0).set(after.PersonalTemplatePath)
+
+	// With background sync paused and only the company template changed,
+	// saving uploads that template alone. The personal copy whose upload
+	// failed earlier is not sent again by an unrelated save.
+	if a.settings.SyncEnabled {
+		t.Fatal("background sync should be paused")
+	}
+	remote.fail = nil
+	b, err := os.ReadFile(after.CompanyTemplatePath)
+	check(t, err)
+	newCompany := filepath.Join(t.TempDir(), "새 회사 양식.xlsx")
+	check(t, os.WriteFile(newCompany, append(b, '\n'), 0600))
+	edit(1).set(newCompany)
+	before := remote.count()
+	save()
+	if remote.count() != before+1 || remote.uploads[before].Name != syncengine.CompanyTemplate+".xlsx" {
+		t.Fatal("only the changed company template should upload", remote.uploads[before:])
+	}
+	if notice() != templatesSaved || a.status != templatesSaved || page().notice.tone != toneSuccess {
+		t.Fatal("company upload notice", notice(), a.status)
+	}
+	if edit(0).invalid {
+		t.Fatal("stale invalid mark after a successful save")
+	}
+
+	// Signed out, a changed template is saved locally and not uploaded.
+	a.syncStatus.LoggedIn = false
+	local := filepath.Join(t.TempDir(), "로컬 양식.md")
+	check(t, os.WriteFile(local, []byte("# 로컬\n"), 0600))
+	edit(0).set(local)
+	before = remote.count()
+	save()
+	current, err := store.Settings()
+	check(t, err)
+	if remote.count() != before || notice() != settingsSaved || a.status != settingsSaved {
+		t.Fatal("signed-out save uploaded", remote.count()-before, notice(), a.status)
+	}
+	if filepath.Dir(current.PersonalTemplatePath) != filepath.Join(dataDir, "templates") {
+		t.Fatal("signed-out save not kept locally", current.PersonalTemplatePath)
+	}
+	a.syncStatus.LoggedIn = true
+	a.refreshSync()
+
+	// [템플릿 업로드] on the 동기화 tab retries both saved templates manually.
+	p := page()
+	p.selectGroup(groupSync - 1)
+	retried := false
+	for _, c := range p.controls {
+		if p.visible(c.group) && c.click != nil && c.text() == "템플릿 업로드" && enabled(c.HWND) {
+			before = remote.count()
+			c.click()
+			settle()
+			retried = true
+			break
+		}
+	}
+	if !retried || remote.count() != before+2 || a.status != "템플릿을 서버에 반영했습니다." {
+		t.Fatal("manual retry", retried, remote.count()-before, a.status)
+	}
+	p.selectGroup(groupTemplate - 1)
 }

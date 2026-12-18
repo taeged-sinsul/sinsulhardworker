@@ -57,6 +57,39 @@ func assertKorean(t *testing.T, got string) {
 	}
 }
 
+// Screen text of the Flow, journal, review and history pages. Product and
+// key names are the only Latin words.
+func TestScreenTextKO(t *testing.T) {
+	names := strings.NewReplacer("PocketBase", "", "Flow", "", "Ctrl+Enter", "")
+	for _, s := range []string{
+		listLoading, flowGateTitle, flowGateIsolated, flowGateDisabled, flowGateLogin, flowOpenSettings,
+		flowDirectPill, flowServerPill, flowOfflinePill, flowNoEvents, flowNoRooms, flowNoProjects, flowPickEvent,
+		flowChatCue, flowJournalAdded, flowSyncing, flowSynced, flowRefreshing, flowReloaded,
+		memoToday, memoSaving, memoSaved, memoSaveFailed, draftResume, workAdded, routineSaved, routineDeleted,
+		reviewBlocking, reviewRowsHint, reviewNoFindings, reviewSavedPill, reviewHistory,
+		historyNotes, historySaved, historyOpenDay, historyReports, historyNoReport,
+		exportSaved, exportAgainTitle, exportAgainBody, exportAgainYes, exportAgainNo, exportAgainAsk,
+		exportHistoryPending, exportHistoryRetry, exportHistoryDone, exportsRecovered, exportsRecoverFailed,
+		exportCleanupPending, exportUploaded, exportUploadHeld,
+	} {
+		assertKorean(t, names.Replace(s))
+	}
+	for _, sev := range []string{dual.SeverityBlock, dual.SeverityWarn, dual.SeverityInfo} {
+		assertKorean(t, severityLabel(sev))
+	}
+	// The review list shows the severity in its own column.
+	w := dual.Warning{Code: "slot_overflow", Severity: dual.SeverityWarn, Field: "today"}
+	if got := warningTextKO(w); strings.HasPrefix(got, "[") || warningKO(w) != "[경고] "+got {
+		t.Fatal(got)
+	}
+	if f := xlsxFinding(xlsx.Warning{Code: "slot_overflow", Table: "today"}); f.severity != dual.SeverityWarn || strings.HasPrefix(f.text, "[") {
+		t.Fatal(f)
+	}
+	if f := xlsxFinding(xlsx.Warning{Code: "formula_protected", Cell: "C6"}); f.severity != dual.SeverityInfo || !strings.Contains(f.text, "C6") {
+		t.Fatal(f)
+	}
+}
+
 func TestUpdaterKO(t *testing.T) {
 	const mb = 1 << 20
 	for _, tc := range []struct {

@@ -51,14 +51,20 @@ func (p *page) integrations() {
 	p.refresh = func() { []func(){inbox, files, logs}[p.active-1]() }
 }
 
-// Snapshot form values before dispatch. All control access happens on the window thread.
-func (p *page) perform(progress string, work func(context.Context) (string, error), done func()) {
+// perform runs work off the window thread, one operation per page at a time.
+// Snapshot form values before dispatch: all control access happens on the
+// window thread. It shows progress while work runs, then done or onErr runs
+// and the result is a success toast (msg) or a fault toast. An empty progress
+// keeps a background reload quiet; an empty msg reports nothing on success.
+func (p *page) perform(progress string, work func(context.Context) (string, error), done func(), onErr func(error)) {
 	if p.linkBusy {
 		return
 	}
 	owner, group := p.tab, p.active
 	p.linkBusy = true
-	p.message(progress)
+	if progress != "" {
+		p.progress(progress)
+	}
 	p.background(func() func() {
 		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
 		defer cancel()
@@ -66,10 +72,16 @@ func (p *page) perform(progress string, work func(context.Context) (string, erro
 		return func() {
 			p.linkBusy = false
 			if p.pages[owner] != p {
+				if progress != "" && p.status == progress && p.statusTone == toneBusy {
+					p.notify(toneNone, "")
+				}
 				return
 			}
 			if err == nil && done != nil {
 				done()
+			}
+			if err != nil && onErr != nil {
+				onErr(err)
 			}
 			if p.finished != nil {
 				p.finished()
@@ -81,12 +93,14 @@ func (p *page) perform(progress string, work func(context.Context) (string, erro
 			if (p.tab != owner || p.active != group) && p.status != progress {
 				return
 			}
-			if err != nil {
-				p.message(friendlyErrorKO("", err))
-				return
-			}
-			if msg != "" {
-				p.message(msg)
+			switch {
+			case err != nil:
+				p.fault(err)
+			case msg != "":
+				p.success(msg)
+			case progress != "" && p.status == progress:
+				// Nothing to report: clear the progress toast.
+				p.notify(toneNone, "")
 			}
 		}
 	})
@@ -158,9 +172,9 @@ func (p *page) inbox() func() {
 			runErr := p.Engine.RunWatchers(ctx)
 			_, err := p.Engine.PullSignals(ctx)
 			return "워처 실행을 마쳤습니다.", errors.Join(runErr, err)
-		}, nil)
+		}, nil, nil)
 	}).EnableWindow(p.Engine != nil)
-	p.button(406, 594, 140, "새로고침", true, func() {
+	p.button(406, 594, 140, "새로고침", false, func() {
 		s := p.settings
 		var next []flow.Item
 		p.perform("받은 항목 확인 중…", func(ctx context.Context) (string, error) {
@@ -177,9 +191,10 @@ func (p *page) inbox() func() {
 				}
 			}
 			return "받은 항목을 갱신했습니다.", errors.Join(err, signalErr)
-		}, func() { events = next })
+		}, func() { events = next }, func(err error) { list.failed(err) })
 	})
-	p.button(600, 560, 134, "AI 초안 작성", true, func() {
+	// 게시 is the one primary action of this view; drafting and copying help.
+	p.button(600, 560, 134, "AI 초안 작성", false, func() {
 		s, entry := p.settings, current
 		in := ai.AssistRequest{Title: title.value(), RawNotes: body.value(), Kind: ai.MeetingMinutes, SourceURL: entry.url}
 		if in.Title == "" && in.RawNotes == "" {
@@ -216,13 +231,13 @@ func (p *page) inbox() func() {
 				title.set(draft.Title)
 				body.set(draft.Body)
 			}
-		})
+		}, nil)
 	})
 	p.button(744, 560, 142, "클립보드 복사", false, func() {
 		text := body.text()
 		p.perform("복사 중…", func(context.Context) (string, error) {
 			return "클립보드에 복사했습니다.", copyText(p.main, text)
-		}, nil)
+		}, nil, nil)
 	})
 	attachment = p.button(896, 560, 150, "첨부파일 저장", false, func() {
 		sig, bucket := current.sig, p.settings.S3Bucket
@@ -232,7 +247,7 @@ func (p *page) inbox() func() {
 		}
 		p.perform("첨부파일 저장 중…", func(ctx context.Context) (string, error) {
 			return "첨부파일을 저장했습니다.", p.saveAttachments(ctx, sig, bucket, dir)
-		}, nil)
+		}, nil, nil)
 	})
 	attachment.EnableWindow(false)
 	p.button(600, 604, 134, "새 메모", false, func() { list.selectRow(-1); load(inboxEntry{id: "notes"}) })
@@ -270,7 +285,7 @@ func (p *page) inbox() func() {
 					return "이미 게시된 내용입니다.", nil
 				}
 				return "게시했습니다.", err
-			}, nil)
+			}, nil, nil)
 		})
 	})
 	return func() {
@@ -467,7 +482,7 @@ func (p *page) managedFiles() func() {
 					fill(updated)
 				}
 			}
-		})
+		}, nil)
 	}
 	down = p.button(600, 528, 146, "최신본 열기", false, func() { syncFile(false) })
 	up = p.button(756, 528, 172, "수정본 S3 업로드", false, func() { syncFile(true) })
@@ -482,7 +497,7 @@ func (p *page) managedFiles() func() {
 		fill(domain.ManagedFile{})
 		p.triggerSync()
 		p.refresh()
-		p.message("목록에서 삭제했습니다.")
+		p.success("목록에서 삭제했습니다.")
 	})
 	p.right(func() {
 		p.button(1016, 594, 100, "저장", true, func() {
@@ -522,7 +537,7 @@ func (p *page) managedFiles() func() {
 			fill(saved)
 			p.triggerSync()
 			p.refresh()
-			p.message("관리 파일을 저장했습니다.")
+			p.success("관리 파일을 저장했습니다.")
 		})
 	})
 	fill(domain.ManagedFile{})
@@ -576,7 +591,7 @@ func (p *page) activity() func() {
 					return "활동 기록을 갱신했습니다.", p.Engine.PullLogs(ctx)
 				}
 				return "이 PC의 활동 기록을 불러왔습니다.", nil
-			}, nil)
+			}, nil, func(err error) { list.failed(err) })
 		})
 	})
 	labels := map[string]string{"signal": "시그널", "flow": "Flow", "s3": "S3", "alarm": "알림", "journal": "일지", "report": "보고서", "sync": "동기화", "system": "시스템", "ok": "성공", "error": "오류", "warn": "주의", "watcher_match": "워처 감지", "ack_done": "완료 확인", "ack_dismissed": "무시 확인", "ack_delivered": "수신 확인", "watcher_error": "워처 오류", "done": "완료", "dismissed": "무시", "save": "저장", "archive": "보관", "publish": "게시", "upload": "업로드", "download": "내려받기", "run": "실행", "ack": "확인", "emit": "발송"}

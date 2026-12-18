@@ -178,6 +178,28 @@ func (l OvertimeLedger) VerifyTotal(reported int) error {
 	return nil
 }
 
+// ForProvider returns an independent copy without free-form notes or local
+// filenames. Only valid clock values are retained from a parsed journal.
+func (l OvertimeLedger) ForProvider() OvertimeLedger {
+	l.Rows = append([]OvertimeRow(nil), l.Rows...)
+	for i := range l.Rows {
+		r := &l.Rows[i]
+		r.Note = ""
+		if _, err := clock(r.ScheduledEnd); err != nil {
+			r.ScheduledEnd = ""
+		}
+		if _, err := clock(r.ActualEnd); err != nil {
+			r.ActualEnd = ""
+		}
+	}
+	if l.Carry != nil {
+		c := *l.Carry
+		c.LastFile = ""
+		l.Carry = &c
+	}
+	return l
+}
+
 // Render returns the section 7 body (without heading).
 func (l OvertimeLedger) Render() string {
 	var b strings.Builder

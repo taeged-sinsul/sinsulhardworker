@@ -5,8 +5,27 @@ import (
 	"github.com/rodrigocfd/windigo/co"
 	"github.com/rodrigocfd/windigo/win"
 	"golang.org/x/sys/windows"
+	"time"
 	"unsafe"
 )
+
+// A login launch may run before Explorer's notification area is ready; the
+// initial tray icon is retried for at most about two seconds.
+const (
+	trayRetries   = 8
+	trayRetryWait = 250 * time.Millisecond
+)
+
+// retry calls f up to n times, waiting between failed attempts, and returns
+// the last error.
+func retry(n int, wait time.Duration, f func() error) error {
+	err := f()
+	for i := 1; i < n && err != nil; i++ {
+		time.Sleep(wait)
+		err = f()
+	}
+	return err
+}
 
 const (
 	trayMessage = co.WM_APP + 1

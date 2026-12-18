@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -135,15 +136,17 @@ func (a *app) generate() {
 		}
 		return
 	}
-	if a.draft != nil && a.review.folder == "" && !a.confirm("검토 중인 초안을 새 초안으로 바꿀까요?") {
+	if a.draft != nil && (a.review == nil || a.review.reviewStep() != 3) && !a.confirm("검토 중인 초안을 새 초안으로 바꿀까요?") {
 		return
 	}
 	a.busy = true
-	a.message("일지 작성 중…")
+	a.busyChanged()
+	a.progress("일지 작성 중…")
 	a.background(func() func() {
 		d, err := generateDraft(a.ctx, a.store, s, day)
 		return func() {
 			a.busy = false
+			a.busyChanged()
 			if err != nil {
 				a.warn(err)
 				return
@@ -152,6 +155,7 @@ func (a *app) generate() {
 				return
 			}
 			a.discard(reviewTab)
+			a.review = nil
 			a.draft = d.DualDraft
 			a.message(d.status)
 			a.navigate(reviewTab)
@@ -161,15 +165,32 @@ func (a *app) generate() {
 
 type reviewForm struct {
 	*page
-	md, list, category, project, column, task, note, misc, warnings, open *control
-	sections                                                              []*control
-	table, row                                                            int
-	folder                                                                string
-	loading                                                               bool
+	md, list, category, project, column, task, note, misc, findings, open, save *control
+	sections                                                                    []*control
+	table, row                                                                  int
+	folder                                                                      string
+	loading                                                                     bool
+	modified                                                                    bool               // edits since publishing, including during a history retry
+	savedAt                                                                     time.Time          // last export, zero before
+	unrecorded                                                                  *dual.ExportResult // published files not yet in history
+	exportRoot                                                                  string             // output root of unrecorded
+	findingRows                                                                 []reviewFinding
 }
 
 var sectionNames = []string{"오늘", "내일", "이슈", "기타"}
 var sectionKeys = []string{"today", "tomorrow", "issues", "misc"}
+
+// reviewSteps is the workflow the review page sits in.
+var reviewSteps = []string{"메모", "검토", "저장"}
+
+// reviewStep is the active step: 검토 until the report is saved and
+// recorded in history, then 저장.
+func (f *reviewForm) reviewStep() int {
+	if f.savedAt.IsZero() || f.unrecorded != nil || f.modified {
+		return 2
+	}
+	return 3
+}
 
 func (p *page) reviewPage() {
 	f := &reviewForm{page: p, row: -1}
@@ -178,10 +199,13 @@ func (p *page) reviewPage() {
 	p.cols = []span{{contentL, 620}, {636, contentR}}
 	p.yb = 200
 	whole := span{contentL, contentR}
-	p.heading(248, 22, 560, dayLabel(d.Date)+"  일지 검토")
+	p.with(anchorLeft, whole, func() {
+		p.heading(248, 22, 330, dayLabel(d.Date)+"  일지 검토")
+		p.stepper(590, 22, 300, reviewSteps, f.reviewStep)
+	})
 	p.with(anchorRight, whole, func() {
 		p.button(904, 22, 112, "다시 생성", false, p.generate)
-		p.button(1024, 22, 112, "저장", true, f.export)
+		f.save = p.button(1024, 22, 112, "저장", true, f.export)
 	})
 
 	// Personal journal.
@@ -190,15 +214,24 @@ func (p *page) reviewPage() {
 	p.text(470, 90, 130, 22, "Markdown", fontCaption, muted).flags = co.DT_RIGHT
 	p.line(249, 122, 370)
 	f.md = p.notepad(258, 128, 352, 394, d.PersonalMarkdown)
+	f.md.change = func() {
+		d.PersonalMarkdown = f.md.text()
+		f.markModified()
+	}
 
 	// Company report.
 	p.card(636, 76, 500, 456)
 	p.title(656, 90, 300, "회사 보고서 (.xlsx)")
-	p.dynamic(900, 90, 216, 22, fontCaption, muted, co.DT_RIGHT, func() string {
+	p.toned(900, 90, 216, 22, fontCaption, co.DT_RIGHT, func() string {
 		if d.Blocking() {
-			return "저장 전 확인 필요"
+			return reviewBlocking
 		}
-		return "행 수 = 사용 / 템플릿 칸"
+		return reviewRowsHint
+	}, func() int {
+		if d.Blocking() {
+			return red
+		}
+		return muted
 	})
 	f.sections = p.tabBar(656, 116, 460, sectionNames, []int{100, 100, 100, 100}, func(i int) {
 		f.commit()
@@ -209,6 +242,7 @@ func (p *page) reviewPage() {
 	p.group = 1
 	f.list = p.list(656, 162, 460, 116, []string{"구분", "업무"}, 92, 0)
 	f.list.empty = "행이 없습니다. [+ 행 추가]로 추가하세요"
+	f.list.columnTone = []int{muted}
 	p.prop(func() {
 		p.text(656, 288, 222, 20, "업무 구분", fontBody, labelInk)
 		p.text(894, 288, 222, 20, "프로젝트", fontBody, labelInk)
@@ -238,27 +272,46 @@ func (p *page) reviewPage() {
 		f.commit()
 		rows := f.rows()
 		*rows = append(*rows, ai.ReportRow{})
+		f.markModified()
 		f.render(len(*rows) - 1)
 	})
 	p.danger(768, 484, 84, "행 삭제", func() {
 		rows := f.rows()
 		if f.row >= 0 {
 			*rows = slices.Delete(*rows, f.row, f.row+1)
+			f.markModified()
 			f.render(max(0, f.row-1))
 		}
 	})
-	p.right(func() {
-		p.button(1012, 484, 104, "변경 적용", false, func() { f.commit(); f.render(f.row) })
-	})
 	p.group = 2
 	f.misc = p.edit(656, 162, 460, 354, strings.Join(d.Company.Misc, "\n"))
+	// Edits apply as they are typed: no separate apply step.
+	for _, c := range []*control{f.category, f.project, f.column, f.task, f.note, f.misc} {
+		c.change = f.edited
+	}
 
-	// Review results and navigation.
+	// Review results and the saved state.
 	p.group = 0
 	p.with(anchorFill, whole, func() {
-		f.warnings = p.edit(248, 546, 640, 114, "", co.ES_READONLY)
+		f.findings = p.list(248, 546, 640, 104, []string{"구분", "검토 결과"}, 64, 0)
 	})
+	f.findings.empty = reviewNoFindings
+	f.findings.cellInk = func(row, col int) (int, bool) {
+		if col != 0 {
+			return 0, false
+		}
+		return severityInk(f.findingAt(row))
+	}
 	p.with(anchorRight, whole, func() {
+		p.pillArt(904, 548, 232, true, func() string {
+			if f.reviewStep() < 3 {
+				return ""
+			}
+			return fmt.Sprintf(reviewSavedPill, f.savedAt.Format("15:04"))
+		}, func() tone { return toneSuccess })
+		p.when(func() bool { return f.reviewStep() == 3 }, func() {
+			p.ghost(1024, 584, 112, reviewHistory, func() { p.navigate(historyTab) })
+		})
 		p.button(904, 626, 112, "일지로 이동", false, func() { f.commit(); p.navigate(0) })
 		f.open = p.button(1024, 626, 112, "폴더 열기", false, func() { p.folder(f.folder) })
 	})
@@ -303,26 +356,53 @@ func (f *reviewForm) commit() {
 	}
 }
 
-// showWarnings lists review findings, most severe first.
-func (f *reviewForm) showWarnings() {
-	d := f.draft
-	var lines []string
-	for _, level := range []string{dual.SeverityBlock, dual.SeverityWarn, dual.SeverityInfo} {
-		for _, w := range d.Warnings {
-			if w.Severity == level {
-				lines = append(lines, warningKO(w))
-			}
-		}
+// Keep savedAt for the re-save prompt even when the current draft has
+// diverged from the files. Retrying history only acknowledges those files.
+func (f *reviewForm) markModified() {
+	if f.savedAt.IsZero() || f.modified {
+		return
 	}
-	if len(lines) == 0 {
-		lines = []string{"검토 결과: 확인할 항목이 없습니다."}
-	}
-	f.warnings.set(strings.Join(lines, "\n"))
+	f.modified = true
+	f.open.setKind(ctlSecondary)
+	f.save.setKind(ctlPrimary)
+	f.reshow()
 }
 
-func (f *reviewForm) render(index int) {
+// edited commits a field as it changes and refreshes the selected row and
+// the review results without moving the caret.
+func (f *reviewForm) edited() {
+	if f.loading {
+		return
+	}
+	before := f.row
+	f.commit()
+	f.markModified()
 	f.loading = true
 	defer func() { f.loading = false }()
+	if f.table != 3 {
+		rows := *f.rows()
+		switch {
+		case before < 0 && f.row >= 0:
+			// The first input on an empty table added a row.
+			f.list.rows(reviewCells(rows), f.row)
+		case f.row >= 0 && f.row < len(rows):
+			f.list.setCell(f.row, 0, rows[f.row].Category)
+			f.list.setCell(f.row, 1, rows[f.row].Task)
+		}
+	}
+	f.recheck()
+}
+
+func reviewCells(rows []ai.ReportRow) [][]string {
+	var cells [][]string
+	for _, r := range rows {
+		cells = append(cells, []string{r.Category, r.Task})
+	}
+	return cells
+}
+
+// recheck validates the draft again and updates the counters and findings.
+func (f *reviewForm) recheck() {
 	d := f.draft
 	(&dual.Generator{}).Recheck(d)
 	for i, tab := range f.sections {
@@ -330,17 +410,85 @@ func (f *reviewForm) render(index int) {
 		tab.set(sectionNames[i] + "  " + d.Counter(sectionKeys[i]))
 	}
 	f.showWarnings()
+	f.main.InvalidateRect(nil, false)
+}
+
+// reviewFinding is one row of the 검토 결과 list.
+type reviewFinding struct {
+	severity, text string
+}
+
+// reviewFindings orders review warnings most severe first.
+func reviewFindings(warnings []dual.Warning) []reviewFinding {
+	var out []reviewFinding
+	for _, level := range []string{dual.SeverityBlock, dual.SeverityWarn, dual.SeverityInfo} {
+		for _, w := range warnings {
+			if w.Severity == level {
+				out = append(out, reviewFinding{level, warningTextKO(w)})
+			}
+		}
+	}
+	return out
+}
+
+// severityLabel names a review severity in the findings list.
+func severityLabel(severity string) string {
+	switch severity {
+	case dual.SeverityBlock:
+		return "차단"
+	case dual.SeverityWarn:
+		return "주의"
+	}
+	return "참고"
+}
+
+// severityInk colors the severity column: red 차단, amber 주의, muted 참고.
+func severityInk(severity string) (int, bool) {
+	switch severity {
+	case dual.SeverityBlock:
+		return red, true
+	case dual.SeverityWarn:
+		return warnInk, true
+	case "":
+		return 0, false
+	}
+	return muted, false
+}
+
+// findingAt returns the severity shown in a findings row.
+func (f *reviewForm) findingAt(row int) string {
+	if items := f.findingRows; row >= 0 && row < len(items) {
+		return items[row].severity
+	}
+	return ""
+}
+
+// showWarnings lists review findings, most severe first.
+func (f *reviewForm) showWarnings() {
+	f.setFindings(reviewFindings(f.draft.Warnings))
+}
+
+func (f *reviewForm) setFindings(items []reviewFinding) {
+	f.findingRows = items
+	var cells [][]string
+	for _, w := range items {
+		cells = append(cells, []string{severityLabel(w.severity), w.text})
+	}
+	f.findings.rows(cells, -1)
+}
+
+func (f *reviewForm) render(index int) {
+	f.loading = true
+	defer func() { f.loading = false }()
+	f.recheck()
 	f.row = -1
 	f.active = 2
-	f.main.InvalidateRect(nil, false)
 	if f.table == 3 {
 		return
 	}
 	f.active = 1
-	var rows [][]string
-	for _, r := range *f.rows() {
-		rows = append(rows, []string{r.Category, r.Task})
-	}
+	d := f.draft
+	rows := reviewCells(*f.rows())
 	var row ai.ReportRow
 	if len(rows) > 0 {
 		f.row = min(max(index, 0), len(rows)-1)
@@ -370,9 +518,143 @@ func (f *reviewForm) render(index int) {
 		}
 	}
 }
+
+// exportRecord is the history row of a published export. Its UID is the
+// export ID, so recording the same export again changes nothing.
+func exportRecord(r dual.ExportResult) domain.ReportExportRecord {
+	return domain.ReportExportRecord{UID: r.ExportID, WorkDate: r.WorkDate, OutputDir: r.Dir, PersonalPath: r.PersonalPath, CompanyPath: r.CompanyPath,
+		PersonalSHA256: r.PersonalSHA256, CompanySHA256: r.CompanySHA256, CreatedAt: r.GeneratedAt}
+}
+
+// recordExport records a published export in history once, then removes
+// its pending manifest. recorded reports whether history holds the export;
+// a failed cleanup only leaves the manifest for the next recovery.
+func recordExport(ctx context.Context, store *sqlite.Store, root string, r dual.ExportResult) (recorded bool, err error) {
+	if _, err := store.SaveReportExportRecordOnce(ctx, exportRecord(r)); err != nil {
+		return false, err
+	}
+	return true, dual.CompletePendingExport(root, r.ExportID)
+}
+
+// recoverExports records every export that was published but not yet
+// recorded, e.g. after a crash between saving the files and the history row.
+// It handles every recovered export even when another manifest failed, and
+// returns the exports now in history.
+func recoverExports(ctx context.Context, store *sqlite.Store, root string) ([]dual.ExportResult, error) {
+	results, err := dual.RecoverPendingExports(root)
+	errs := []error{err}
+	var recorded []dual.ExportResult
+	for _, r := range results {
+		ok, err := recordExport(ctx, store, root, r)
+		if ok {
+			recorded = append(recorded, r)
+		}
+		errs = append(errs, err)
+	}
+	return recorded, errors.Join(errs...)
+}
+
+// reconcileExports recovers pending exports in the background at startup.
+func (a *app) reconcileExports() {
+	root := a.settings.OutputRootDir
+	if a.Isolated || root == "" || a.store == nil {
+		return
+	}
+	a.background(func() func() {
+		ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
+		defer cancel()
+		recorded, err := recoverExports(ctx, a.store, root)
+		return func() { a.recovered(recorded, err) }
+	})
+}
+
+// recovered reports the outcome of an export recovery.
+func (a *app) recovered(recorded []dual.ExportResult, err error) {
+	if len(recorded) > 0 {
+		a.triggerSync()
+		if p := a.pages[historyTab]; p != nil && a.tab == historyTab && p.refresh != nil {
+			p.refresh()
+		}
+		a.success(fmt.Sprintf(exportsRecovered, len(recorded)))
+	}
+	if err != nil {
+		a.fault(step(exportsRecoverFailed, err))
+	}
+}
+
+// busyChanged repaints buttons that show the busy state of 일지 작성.
+func (a *app) busyChanged() {
+	for _, p := range a.pages {
+		if p == nil {
+			continue
+		}
+		for _, c := range p.controls {
+			if c.busyFn != nil {
+				c.InvalidateRect(nil, false)
+			}
+		}
+	}
+}
+
+// exported shows the saved state: the stepper reaches 저장, 폴더 열기 is the
+// primary action and 저장 steps back to secondary.
+func (f *reviewForm) exported(r dual.ExportResult) {
+	f.folder = r.Dir
+	f.savedAt = r.GeneratedAt.Local()
+	f.open.EnableWindow(true)
+	if f.modified {
+		f.open.setKind(ctlSecondary)
+		f.save.setKind(ctlPrimary)
+	} else {
+		f.open.setKind(ctlPrimary)
+		f.save.setKind(ctlSecondary)
+	}
+	f.save.set("저장")
+	if f.unrecorded != nil {
+		// History is still missing: retrying it is the next step.
+		f.open.setKind(ctlSecondary)
+		f.save.setKind(ctlPrimary)
+		f.save.set(exportHistoryRetry)
+	}
+	f.reshow()
+	f.main.InvalidateRect(nil, false)
+}
+
+// retryHistory records the retained export again; the files are not written twice.
+func (f *reviewForm) retryHistory() {
+	r := *f.unrecorded
+	recorded, err := recordExport(f.ctx, f.store, f.exportRoot, r)
+	if !recorded {
+		f.caution(step(exportHistoryPending, err))
+		return
+	}
+	f.unrecorded = nil
+	f.triggerSync()
+	f.exported(r)
+	f.success(exportHistoryDone)
+	if err != nil {
+		f.fault(step(exportCleanupPending, err))
+	}
+}
+
 func (f *reviewForm) export() {
 	if f.busy {
 		return
+	}
+	if f.unrecorded != nil {
+		f.retryHistory()
+		return
+	}
+	if !f.savedAt.IsZero() {
+		// A second save writes another set of files; ask first.
+		switch f.choose(question{instruction: exportAgainTitle, content: exportAgainBody, yes: exportAgainYes, no: exportAgainNo, fallback: exportAgainAsk}) {
+		case co.ID_YES:
+		case co.ID_NO:
+			f.page.folder(f.folder)
+			return
+		default:
+			return
+		}
 	}
 	f.commit()
 	f.render(f.row)
@@ -382,20 +664,32 @@ func (f *reviewForm) export() {
 			return
 		}
 	}
+	// Record exports an earlier run published but never recorded.
+	if s.OutputRootDir != "" {
+		recorded, err := recoverExports(f.ctx, f.store, s.OutputRootDir)
+		f.recovered(recorded, err)
+	}
 	result, err := dual.Export(d, dual.ExportOptions{OutputRootDir: s.OutputRootDir, FolderPattern: s.OutputFolderPattern, CompanyPattern: s.CompanyFilenamePattern, Measurer: xlsx.GDIMeasurer{}})
 	if err != nil {
 		f.warn(step("일지를 저장하지 못했습니다.", err))
 		return
 	}
-	f.folder = result.Dir
-	f.open.EnableWindow(true)
-	_, err = f.store.SaveReportExportRecord(domain.ReportExportRecord{WorkDate: d.Date.Format(time.DateOnly), OutputDir: result.Dir, PersonalPath: result.PersonalPath, CompanyPath: result.CompanyPath, PersonalSHA256: result.PersonalSHA256, CompanySHA256: result.CompanySHA256})
-	if err != nil {
-		f.warn(step("파일은 저장했지만 이력에 기록하지 못했습니다.", err))
+	f.modified = false
+	recorded, err := recordExport(f.ctx, f.store, s.OutputRootDir, *result)
+	if !recorded {
+		// The files exist; keep the result so 이력 다시 기록 records the same
+		// export instead of writing another one.
+		f.unrecorded, f.exportRoot = result, s.OutputRootDir
+		f.exported(*result)
+		f.caution(step(exportHistoryPending, err))
 		return
 	}
+	f.exported(*result)
 	f.triggerSync()
-	f.message("일지를 저장했습니다  ·  " + result.Dir)
+	f.success(exportSaved + "  ·  " + result.Dir)
+	if err != nil {
+		f.fault(step(exportCleanupPending, err))
+	}
 	workDate := d.Date.Format(time.DateOnly)
 	f.background(func() func() {
 		ctx, cancel := context.WithTimeout(f.ctx, 2*time.Minute)
@@ -408,24 +702,37 @@ func (f *reviewForm) export() {
 			res, problem := f.Engine.ArchiveDailyExports(ctx, workDate, result.PersonalPath, result.CompanyPath)
 			return func() {
 				if problem != nil || res.Skipped {
-					f.message("로컬 저장 완료 (S3 업로드 보류)")
+					f.caution(ko(exportUploadHeld))
 				} else {
-					f.message("로컬 저장 및 S3 업로드 완료")
+					f.success(exportUploaded)
 				}
 			}
 		} else {
 			err = f.Engine.RecordActivity(ctx, log)
 		}
 		if err != nil {
-			return func() { f.message(friendlyErrorKO("활동 로그를 저장하지 못했습니다.", err)) }
+			return func() { f.fault(step("활동 로그를 저장하지 못했습니다.", err)) }
 		}
 		return nil
 	})
 	if len(result.XlsxWarnings) > 0 {
-		var lines []string
+		items := reviewFindings(f.draft.Warnings)
 		for _, w := range result.XlsxWarnings {
-			lines = append(lines, xlsxWarningKO(w))
+			items = append(items, xlsxFinding(w))
 		}
-		f.warnings.set(strings.Join(lines, "\n"))
+		f.setFindings(items)
 	}
+}
+
+// xlsxFinding turns a workbook warning into a findings row.
+func xlsxFinding(w xlsx.Warning) reviewFinding {
+	text := xlsxWarningKO(w)
+	severity := dual.SeverityInfo
+	if strings.HasPrefix(text, "[경고]") {
+		severity = dual.SeverityWarn
+	}
+	if _, rest, ok := strings.Cut(text, "] "); ok {
+		text = rest
+	}
+	return reviewFinding{severity, text}
 }

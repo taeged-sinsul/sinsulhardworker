@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"sinsulhardworker/internal/domain"
@@ -58,12 +59,28 @@ func TestSyncLabelDistinguishesNetworkErrors(t *testing.T) {
 	a := app{syncStatus: domain.SyncStatus{LoggedIn: true}}
 	for _, err := range []string{syncengine.ErrConflict.Error(), syncengine.ErrPayloadTooLarge.Error(), "PocketBase sync failed"} {
 		a.syncStatus.LastError = err
-		if got := a.syncLabel(); got != "동기화 ● 오류" {
+		if dot, got := a.syncState(); got != "동기화 오류" || dot != red || a.syncLabel() != got {
 			t.Fatal(got)
 		}
 	}
 	a.syncStatus.LastError = syncengine.ErrOffline.Error()
-	if got := a.syncLabel(); got != "동기화 ○ 오프라인" {
+	if dot, got := a.syncState(); got != "동기화 오프라인" || dot != amber {
+		t.Fatal(got)
+	}
+	// The footer paints the state as a dot, so labels carry no glyphs.
+	for _, s := range []domain.SyncStatus{
+		{Syncing: true}, {LastError: syncengine.ErrAuthNeeded.Error()}, {},
+		{LoggedIn: true, PendingCount: 3}, {LoggedIn: true}, {LoggedIn: true, LastSyncAt: "2026-12-18T09:30:00Z"},
+	} {
+		a.syncStatus = s
+		label := a.syncLabel()
+		assertKorean(t, label)
+		if strings.ContainsAny(label, "●○◐") {
+			t.Fatal("glyph in sync label", label)
+		}
+	}
+	a.syncStatus, a.settings.SyncEnabled = domain.SyncStatus{LoggedIn: true, LastSyncAt: "2026-12-18T09:30:00Z"}, true
+	if dot, got := a.syncState(); dot != okInk || !strings.HasPrefix(got, "동기화 완료 ") {
 		t.Fatal(got)
 	}
 }

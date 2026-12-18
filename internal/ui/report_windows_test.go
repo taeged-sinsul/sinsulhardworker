@@ -204,6 +204,19 @@ func TestJournalAndHistoryText(t *testing.T) {
 	}
 }
 
+// Review findings carry a Korean severity label and keep it out of the text.
+func TestReviewFindingsKO(t *testing.T) {
+	for _, sev := range []string{dual.SeverityBlock, dual.SeverityWarn, dual.SeverityInfo} {
+		assertKorean(t, severityLabel(sev))
+	}
+	if f := xlsxFinding(xlsx.Warning{Code: "slot_overflow", Table: "today"}); f.severity != dual.SeverityWarn || strings.HasPrefix(f.text, "[") {
+		t.Fatal(f)
+	}
+	if f := xlsxFinding(xlsx.Warning{Code: "formula_protected", Cell: "C6"}); f.severity != dual.SeverityInfo || !strings.Contains(f.text, "C6") {
+		t.Fatal(f)
+	}
+}
+
 // exportDraft prepares an exportable draft for today.
 func exportDraft(t *testing.T, store *sqlite.Store, settings domain.AppSettings) *dual.DualDraft {
 	t.Helper()

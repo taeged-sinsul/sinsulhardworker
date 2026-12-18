@@ -12,6 +12,34 @@ function Resolve-CheckTool([string]$Name, [string]$Option) {
     return $tool.Source
 }
 
+# The Ubuntu CI jobs run `go test ./...`, which compiles every package and
+# its tests for Linux. Vet and compile them here so a portable file that
+# uses a Windows-only symbol fails locally too. cmd/sinsulhardworker is
+# Windows-only, so only the internal packages are built.
+function Invoke-LinuxCheck {
+    $saved = @{ GOOS = $env:GOOS; GOARCH = $env:GOARCH }
+    $out = Join-Path ([IO.Path]::GetTempPath()) ("shw-linux-check-" + [guid]::NewGuid().ToString('N'))
+    try {
+        $env:GOOS = 'linux'
+        $env:GOARCH = 'amd64'
+        Write-Host 'Running go vet (linux/amd64)'
+        & $Go vet ./...
+        if ($LASTEXITCODE -ne 0) { throw "linux go vet failed with exit code $LASTEXITCODE" }
+        Write-Host 'Building packages (linux/amd64)'
+        & $Go build ./internal/...
+        if ($LASTEXITCODE -ne 0) { throw "linux go build failed with exit code $LASTEXITCODE" }
+        Write-Host 'Compiling tests (linux/amd64)'
+        New-Item -ItemType Directory -Path $out | Out-Null
+        # The trailing slash makes -o a directory, which allows ./...
+        & $Go test -c -o "$out/" ./...
+        if ($LASTEXITCODE -ne 0) { throw "linux test compile failed with exit code $LASTEXITCODE" }
+    } finally {
+        $env:GOOS = $saved.GOOS
+        $env:GOARCH = $saved.GOARCH
+        Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $Go = Resolve-CheckTool $Go 'Go'
 $Node = Resolve-CheckTool $Node 'Node'
 Push-Location (Join-Path $PSScriptRoot '..')
@@ -24,6 +52,7 @@ try {
     Write-Host 'Running go vet'
     & $Go vet ./...
     if ($LASTEXITCODE -ne 0) { throw "go vet failed with exit code $LASTEXITCODE" }
+    Invoke-LinuxCheck
     Write-Host 'Running PocketBase hook tests'
     & $Node --test server/pocketbase/test/*.test.mjs
     if ($LASTEXITCODE -ne 0) { throw "node --test failed with exit code $LASTEXITCODE" }

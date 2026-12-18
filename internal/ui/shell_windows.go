@@ -214,6 +214,10 @@ func (a *app) freeBrushes() {
 }
 
 func Run(name, version string, s *sqlite.Store, settings domain.AppSettings, options Options) error {
+	if options.DataDir != "" {
+		// Output folders and name patterns are fixed inside the data folder.
+		domain.PathsFor(options.DataDir).ApplySettings(&settings)
+	}
 	a := &app{Options: options, store: s, settings: settings, version: version, day: time.Now(), byHandle: map[win.HWND]*control{}, navHot: -1, saved: memoSaved, className: name}
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	hoverApp = a

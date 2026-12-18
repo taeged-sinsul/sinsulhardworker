@@ -325,8 +325,11 @@ func (e *Engine) syncManaged(ctx context.Context, id int64, up bool) error {
 		if !validObject(f.S3Bucket, f.S3Key) {
 			return errors.New("invalid managed file destination")
 		}
-		if f.LocalPath == "" {
-			if up || e.dataDir == "" {
+		if up && f.LocalPath == "" {
+			return errors.New("missing managed file path")
+		}
+		if !up {
+			if e.dataDir == "" {
 				return errors.New("missing managed file path")
 			}
 			// Never allow remote names to select arbitrary local paths or executable extensions.
@@ -336,7 +339,7 @@ func (e *Engine) syncManaged(ctx context.Context, id int64, up bool) error {
 			default:
 				ext = ".bin"
 			}
-			f.LocalPath = filepath.Join(e.dataDir, "managed", fmt.Sprintf("%d-%s%s", id, digest([]byte(f.LogicalKey))[:16], ext))
+			f.LocalPath = filepath.Join(domain.PathsFor(e.dataDir).ManagedDir(), fmt.Sprintf("%d-%s%s", id, digest([]byte(f.LogicalKey))[:16], ext))
 		}
 		local, err := readObject(f.LocalPath)
 		var localHash string

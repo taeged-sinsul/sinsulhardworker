@@ -60,12 +60,12 @@ func TestImportedTemplatesSurviveDeletedOriginals(t *testing.T) {
 	id, err := store.AddOneOff("Task", "Details", now, now, false)
 	check(t, err)
 	check(t, store.Complete(id, now, "Details"))
-	d, err := generateDraft(context.Background(), store, settings, now)
+	d, err := generateDraft(context.Background(), store, domain.PathsFor(dataDir), settings, now)
 	check(t, err)
 	if !bytes.Equal(d.Template, companyBytes) {
 		t.Fatal("draft did not use the managed company template")
 	}
-	result, err := dual.Export(d.DualDraft, dual.ExportOptions{OutputRootDir: settings.OutputRootDir, FolderPattern: settings.OutputFolderPattern, CompanyPattern: settings.CompanyFilenamePattern, Measurer: xlsx.GDIMeasurer{}})
+	result, err := dual.Export(d.DualDraft, dual.ExportOptions{OutputRootDir: domain.PathsFor(dataDir).ReportsDir(), Measurer: xlsx.GDIMeasurer{}})
 	check(t, err)
 	for _, p := range []string{result.PersonalPath, result.CompanyPath, result.SidecarPath} {
 		if _, err := os.Stat(p); err != nil {

@@ -48,7 +48,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test -count=1 ./...
-      - name: Build and checksum
+      - name: Build, package and verify portable ZIP
         shell: bash
         run: |
           : "${RELEASE_SIGNING_PUBLIC_KEY:?Missing RELEASE_SIGNING_PUBLIC_KEY}"
@@ -58,8 +58,8 @@ jobs:
           numeric=${version%%[-+]*}
           go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64 --out cmd/sinsulhardworker/rsrc --file-version "$numeric" --product-version "$numeric"
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=$GITHUB_REF_NAME -X main.updatePublicKey=$RELEASE_SIGNING_PUBLIC_KEY" -o sinsulhardworker.exe ./cmd/sinsulhardworker
-          sha256sum sinsulhardworker.exe > SHA256SUMS
-          printf '{"version":"%s","sha256":"%s"}\n' "$GITHUB_REF_NAME" "$(cut -d' ' -f1 SHA256SUMS)" > manifest.json
+          go run ./cmd/packagezip "$GITHUB_REF_NAME"
+          sha256sum --check SHA256SUMS
       - name: Sign manifest with Ed25519
         env:
           RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
@@ -73,7 +73,7 @@ jobs:
           name: signed-release
           if-no-files-found: error
           path: |
-            sinsulhardworker.exe
+            sinsulhardworker-windows-amd64.zip
             SHA256SUMS
             manifest.json
             manifest.json.sig
@@ -91,5 +91,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" sinsulhardworker.exe SHA256SUMS manifest.json manifest.json.sig \
+          gh release create "$GITHUB_REF_NAME" sinsulhardworker-windows-amd64.zip SHA256SUMS manifest.json manifest.json.sig \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

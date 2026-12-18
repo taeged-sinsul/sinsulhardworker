@@ -92,32 +92,11 @@ func (p *page) preferences() {
 	tray.click = func() { closeTray.EnableWindow(tray.checked()); minimize.EnableWindow(tray.checked()) }
 	tray.click()
 
+	// Journals, reports, templates and backups all live in the data folder;
+	// it is shown read-only and cannot be moved from here.
 	y += 124 + cardGap
-	p.card(cardX, y, cardW, 146)
-	p.cardHead(cardX, y, cardW, "저장 경로", "일지 파일을 저장할 위치", "")
-	p.label(labelX, y+rowStep, 124, "출력 폴더")
-	root := p.edit(fieldX, y+rowStep, 544, fieldH, s.OutputRootDir).cue("예: C:\\업무일지")
-	p.right(func() {
-		p.button(952, y+rowStep, 84, "찾아보기", false, func() {
-			if v := p.pickFolder("일지를 저장할 출력 폴더 선택", root.value()); v != "" {
-				root.set(v)
-			}
-		})
-		p.button(1044, y+rowStep, 72, "열기", false, func() {
-			if filepath.IsAbs(root.value()) {
-				if err := os.MkdirAll(root.value(), 0700); err != nil {
-					p.warn(step("출력 폴더를 만들지 못했습니다.", err))
-					return
-				}
-			}
-			p.folder(root.value())
-		})
-	})
-	pattern := field(y+rowStep+validationStep, "폴더 이름 규칙", s.OutputFolderPattern)
-
-	y += 146 + cardGap
 	p.card(cardX, y, cardW, 100)
-	p.cardHead(cardX, y, cardW, "데이터", "매일 자동 백업 · 최근 7개 보관", backupTip)
+	p.cardHead(cardX, y, cardW, "데이터", dataHint, backupTip)
 	if p.Isolated {
 		p.left(func() {
 			p.pillArt(326, y+13, 140, false, func() string { return "테스트 환경" }, func() tone { return toneWarn })
@@ -170,20 +149,20 @@ func (p *page) preferences() {
 		})
 	})
 
+	// Report folders and file names are fixed; only the author details vary.
 	y += 152 + cardGap
-	p.card(cardX, y, cardW, 204)
-	p.cardHead(cardX, y, cardW, "보고서 규칙", "회사 보고서 파일 이름과 작성 정보", filenameTip)
-	filename := field(y+rowStep, "회사 파일 이름 규칙", s.CompanyFilenamePattern).cue("{author}_{yymmdd}.xlsx")
-	p.label(labelX, y+rowStep+validationStep, 124, "작성자")
+	p.card(cardX, y, cardW, 152)
+	p.cardHead(cardX, y, cardW, "작성 정보", authorHint, "")
+	p.label(labelX, y+rowStep, 124, "작성자")
 	var author, hire, count, mode *control
 	p.left(func() {
-		author = p.edit(fieldX, y+rowStep+validationStep, 240, fieldH, s.AuthorName).cue("이름")
-		p.label(668, y+rowStep+validationStep, 80, "입사일")
-		hire = p.edit(752, y+rowStep+validationStep, 240, fieldH, s.HireDate).cue("YYYY-MM-DD")
-		p.label(labelX, y+rowStep+2*validationStep, 124, "일수 계산")
-		count = p.combo(fieldX, y+rowStep+2*validationStep, 240, []string{"달력일", "영업일 (월~금)"}, 0)
-		p.label(668, y+rowStep+2*validationStep, 80, "오늘 D열")
-		mode = p.combo(752, y+rowStep+2*validationStep, 240, []string{"시간대 (오전/오후/종일)", "진행 상태"}, 0)
+		author = p.edit(fieldX, y+rowStep, 240, fieldH, s.AuthorName).cue("이름")
+		p.label(668, y+rowStep, 80, "입사일")
+		hire = p.edit(752, y+rowStep, 240, fieldH, s.HireDate).cue("YYYY-MM-DD")
+		p.label(labelX, y+rowStep+validationStep, 124, "일수 계산")
+		count = p.combo(fieldX, y+rowStep+validationStep, 240, []string{"달력일", "영업일 (월~금)"}, 0)
+		p.label(668, y+rowStep+validationStep, 80, "오늘 D열")
+		mode = p.combo(752, y+rowStep+validationStep, 240, []string{"시간대 (오전/오후/종일)", "진행 상태"}, 0)
 	})
 	if s.DayCountMode == "business" {
 		count.choose(1)
@@ -342,9 +321,8 @@ func (p *page) preferences() {
 		f := settingsForm{
 			StartWithWindows: startup.checked(), CloseToTray: closeTray.checked(),
 			TrayIcon: tray.checked(), MinimizeToTray: minimize.checked(),
-			OutputRootDir: root.value(), OutputFolderPattern: pattern.value(),
 			PersonalTemplatePath: personal.value(), CompanyTemplatePath: company.value(),
-			CompanyFilenamePattern: filename.value(), AuthorName: author.value(), HireDate: hire.value(),
+			AuthorName: author.value(), HireDate: hire.value(),
 			SyncEnabled: syncAuto.checked(), AutoUploadS3: archive.checked(),
 			S3Bucket: bucket.value(), PocketBaseURL: server.value(), PocketBaseEmail: email.value(),
 			FlowBaseURL: flowURL.value(), FlowDefaultProject: project.value(),
@@ -366,7 +344,7 @@ func (p *page) preferences() {
 	// inputs are the controls of settingsForm fields that validation can
 	// point at.
 	inputs := map[string]*control{
-		"OutputRootDir": root, "CompanyFilenamePattern": filename, "AuthorName": author, "HireDate": hire,
+		"AuthorName": author, "HireDate": hire,
 		"S3Bucket": bucket, "PocketBaseURL": server, "PocketBaseEmail": email,
 		"PersonalTemplatePath": personal, "CompanyTemplatePath": company,
 	}
@@ -489,14 +467,11 @@ func (p *page) preferences() {
 				}
 				return fail(ko("서버 주소나 이메일을 변경하려면 먼저 로그아웃해 주세요."), inputs[field], field)
 			}
-			next.OutputRootDir = form.OutputRootDir
-			next.OutputFolderPattern = form.OutputFolderPattern
 			next.MinimizeToTray = form.MinimizeToTray
 			next.CloseToTray = form.CloseToTray
 			next.TrayIcon = form.TrayIcon
 			next.PersonalTemplatePath = form.PersonalTemplatePath
 			next.CompanyTemplatePath = form.CompanyTemplatePath
-			next.CompanyFilenamePattern = form.CompanyFilenamePattern
 			next.AuthorName = form.AuthorName
 			next.HireDate = form.HireDate
 			// Copy the selected templates into the data folder before any other
@@ -557,6 +532,8 @@ func (p *page) preferences() {
 				// A pull can commit before its UI notification is processed.
 				mergeSyncedSettings(&next, s, *current)
 				managed.apply(&next, raw)
+				// Legacy output paths and name patterns never survive a save.
+				domain.PathsFor(p.DataDir).ApplySettings(&next)
 				*current = next
 			}); err != nil {
 				return fail(step("설정을 저장하지 못했습니다.", err), nil, "")
@@ -719,7 +696,8 @@ func (a *app) update(repo string, install, auto bool) {
 	run := &updateRun{ctx: ctx, cancel: cancel, install: install}
 	a.activeUpdate = run
 	a.updateMessage(updateChecking)
-	client := updater.Client{Repository: repo, PublicKey: key, LogPath: filepath.Join(a.DataDir, "logs", "updater.log")}
+	paths := domain.PathsFor(a.DataDir)
+	client := updater.Client{Repository: repo, PublicKey: key, TmpDir: paths.UpdatesTmpDir(), LogPath: filepath.Join(paths.LogsDir(), "updater.log")}
 	client.Progress = a.updateProgress(run)
 	a.background(func() func() {
 		var m updater.Manifest

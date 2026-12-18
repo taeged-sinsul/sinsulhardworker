@@ -147,8 +147,7 @@ func inspectedTemplateKO(summary, path, saved string) string {
 // settingsForm holds what a settings page shows.
 type settingsForm struct {
 	StartWithWindows, CloseToTray, TrayIcon, MinimizeToTray              bool
-	OutputRootDir, OutputFolderPattern                                   string
-	PersonalTemplatePath, CompanyTemplatePath, CompanyFilenamePattern    string
+	PersonalTemplatePath, CompanyTemplatePath                            string
 	AuthorName, HireDate, DayCountMode, CompanyTodayColDMode, AIProvider string
 	SyncEnabled, AutoUploadS3                                            bool
 	S3Bucket, PocketBaseURL, PocketBaseEmail                             string
@@ -163,9 +162,8 @@ func savedForm(s domain.AppSettings) settingsForm {
 	return settingsForm{
 		StartWithWindows: s.StartWithWindows, CloseToTray: s.CloseToTray,
 		TrayIcon: s.TrayIcon, MinimizeToTray: s.MinimizeToTray,
-		OutputRootDir: s.OutputRootDir, OutputFolderPattern: s.OutputFolderPattern,
 		PersonalTemplatePath: s.PersonalTemplatePath, CompanyTemplatePath: s.CompanyTemplatePath,
-		CompanyFilenamePattern: s.CompanyFilenamePattern, AuthorName: s.AuthorName, HireDate: s.HireDate,
+		AuthorName: s.AuthorName, HireDate: s.HireDate,
 		DayCountMode: s.DayCountMode, CompanyTodayColDMode: s.CompanyTodayColDMode, AIProvider: s.AIProvider,
 		SyncEnabled: s.SyncEnabled, AutoUploadS3: s.AutoUploadS3,
 		S3Bucket: s.S3Bucket, PocketBaseURL: s.PocketBaseURL, PocketBaseEmail: s.PocketBaseEmail,
@@ -186,11 +184,11 @@ func choice(v string, options []string) string {
 // normalized applies the defaults and trimming that the form and save apply,
 // so untouched defaults compare equal to the saved settings.
 func (f settingsForm) normalized(providers []string) settingsForm {
-	for _, s := range []*string{&f.OutputFolderPattern, &f.CompanyFilenamePattern, &f.AuthorName, &f.HireDate,
+	for _, s := range []*string{&f.AuthorName, &f.HireDate,
 		&f.S3Bucket, &f.PocketBaseEmail, &f.FlowBaseURL, &f.FlowDefaultProject} {
 		*s = strings.TrimSpace(*s)
 	}
-	for _, s := range []*string{&f.OutputRootDir, &f.PersonalTemplatePath, &f.CompanyTemplatePath} {
+	for _, s := range []*string{&f.PersonalTemplatePath, &f.CompanyTemplatePath} {
 		*s = pathKey(*s)
 	}
 	f.DayCountMode = choice(f.DayCountMode, dayCountModes)
@@ -244,9 +242,9 @@ const (
 // 0 for SecretEdits, which spans the AI and 연동 tabs, and unknown names.
 func settingsFieldGroup(field string) int {
 	switch field {
-	case "StartWithWindows", "CloseToTray", "TrayIcon", "MinimizeToTray", "OutputRootDir", "OutputFolderPattern":
+	case "StartWithWindows", "CloseToTray", "TrayIcon", "MinimizeToTray":
 		return groupGeneral
-	case "PersonalTemplatePath", "CompanyTemplatePath", "CompanyFilenamePattern", "AuthorName", "HireDate", "DayCountMode", "CompanyTodayColDMode":
+	case "PersonalTemplatePath", "CompanyTemplatePath", "AuthorName", "HireDate", "DayCountMode", "CompanyTodayColDMode":
 		return groupTemplate
 	case "AIProvider":
 		return groupAI
@@ -271,15 +269,12 @@ func (e *invalidSetting) Error() string { return e.Msg }
 var s3Bucket = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 
 // validateSettings checks the values a save would write, in the order the
-// form shows them, and returns the first invalid one or nil.
+// form shows them, and returns the first invalid one or nil. Report folders
+// and file names are fixed inside the data folder, so no path is validated.
 func validateSettings(f settingsForm) *invalidSetting {
 	switch {
-	case !filepath.IsAbs(f.OutputRootDir):
-		return &invalidSetting{"OutputRootDir", "출력 폴더는 C:\\업무일지 처럼 전체 경로로 입력해 주세요."}
-	case !strings.EqualFold(filepath.Ext(f.CompanyFilenamePattern), ".xlsx") || strings.ContainsAny(f.CompanyFilenamePattern, "/\\"):
-		return &invalidSetting{"CompanyFilenamePattern", "회사 파일 이름 규칙은 .xlsx로 끝나야 하며, 이름과 규칙에 / 또는 \\ 를 쓸 수 없습니다."}
 	case strings.ContainsAny(f.AuthorName, "/\\"):
-		return &invalidSetting{"AuthorName", "회사 파일 이름 규칙은 .xlsx로 끝나야 하며, 이름과 규칙에 / 또는 \\ 를 쓸 수 없습니다."}
+		return &invalidSetting{"AuthorName", "작성자 이름에는 / 또는 \\ 를 쓸 수 없습니다."}
 	case f.HireDate != "" && !validDate(f.HireDate):
 		return &invalidSetting{"HireDate", "입사일은 YYYY-MM-DD 형식으로 입력해 주세요. 예: 2024-03-02"}
 	case !s3Bucket.MatchString(f.S3Bucket):
@@ -296,10 +291,6 @@ func validDate(v string) bool {
 // invalidShort is the inline caption under an invalid input.
 func invalidShort(field string) string {
 	switch field {
-	case "OutputRootDir":
-		return "전체 경로를 입력해 주세요"
-	case "CompanyFilenamePattern":
-		return ".xlsx로 끝나야 하며 / \\ 는 쓸 수 없습니다"
 	case "AuthorName":
 		return "이름에 / \\ 는 쓸 수 없습니다"
 	case "HireDate":

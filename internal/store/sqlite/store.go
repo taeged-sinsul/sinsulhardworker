@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -22,21 +23,38 @@ var v3 string
 //go:embed v4.sql
 var v4 string
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db    *sql.DB
+	paths domain.PortablePaths
+}
 
 func Open(path string) (*Store, error) {
 	// A second invocation may briefly open the same database to add work or export.
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate")
+	db, err := sql.Open("sqlite", path+"?_pragma=temp_store(MEMORY)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db}
+	s := &Store{db: db}
+	if path != ":memory:" {
+		s.paths = domain.PathsFor(filepath.Dir(path))
+	}
 	if err = s.migrate(); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// Keep managed paths relative on disk, including for custom --data-dir roots.
+// A user-selected external import or upload source is left unchanged.
+func (s *Store) storedPath(path string) string {
+	if s.paths.DataDir != "" && filepath.IsAbs(path) {
+		if rel, err := filepath.Rel(s.paths.DataDir, path); err == nil && filepath.IsLocal(rel) {
+			return rel
+		}
+	}
+	return path
 }
 
 func (s *Store) Close() error { return s.db.Close() }

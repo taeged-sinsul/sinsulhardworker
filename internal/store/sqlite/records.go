@@ -94,7 +94,14 @@ func (s *Store) DeleteOvertimeEntry(id int64) error {
 	return err
 }
 
+func (s *Store) storeReportPaths(v *domain.ReportExportRecord) {
+	v.OutputDir = s.storedPath(v.OutputDir)
+	v.PersonalPath = s.storedPath(v.PersonalPath)
+	v.CompanyPath = s.storedPath(v.CompanyPath)
+}
+
 func (s *Store) SaveReportExportRecord(v domain.ReportExportRecord) (int64, error) {
+	s.storeReportPaths(&v)
 	if _, err := time.Parse(time.DateOnly, v.WorkDate); err != nil {
 		return 0, err
 	}
@@ -117,6 +124,7 @@ func (s *Store) SaveReportExportRecord(v domain.ReportExportRecord) (int64, erro
 // SaveReportExportRecordOnce records a durable export and its sync operation
 // atomically. A retry must describe the same export, even after a soft delete.
 func (s *Store) SaveReportExportRecordOnce(ctx context.Context, v domain.ReportExportRecord) (int64, error) {
+	s.storeReportPaths(&v)
 	if strings.TrimSpace(v.UID) == "" {
 		return 0, errors.New("report export UID is required")
 	}
@@ -137,7 +145,12 @@ func (s *Store) SaveReportExportRecordOnce(ctx context.Context, v domain.ReportE
  VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO NOTHING RETURNING id`, v.UID, v.WorkDate, v.OutputDir, v.PersonalPath, v.CompanyPath, v.PersonalSHA256, v.CompanySHA256, at.UnixMilli()).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		var created int64
-		err = tx.QueryRowContext(ctx, `SELECT id,created_at FROM report_exports WHERE uid=? AND work_date=? AND output_dir=? AND personal_path=? AND company_path=? AND personal_sha256=? AND company_sha256=?`, v.UID, v.WorkDate, v.OutputDir, v.PersonalPath, v.CompanyPath, v.PersonalSHA256, v.CompanySHA256).Scan(&id, &created)
+		var dir, personal, company string
+		err = tx.QueryRowContext(ctx, `SELECT id,created_at,output_dir,personal_path,company_path FROM report_exports WHERE uid=? AND work_date=? AND personal_sha256=? AND company_sha256=?`, v.UID, v.WorkDate, v.PersonalSHA256, v.CompanySHA256).Scan(&id, &created, &dir, &personal, &company)
+		resolve := s.paths.ResolveLocal
+		if err == nil && (resolve(dir) != resolve(v.OutputDir) || resolve(personal) != resolve(v.PersonalPath) || resolve(company) != resolve(v.CompanyPath)) {
+			err = sql.ErrNoRows
+		}
 		if errors.Is(err, sql.ErrNoRows) || err == nil && !v.CreatedAt.IsZero() && created != v.CreatedAt.UnixMilli() {
 			return 0, errors.New("report export UID conflicts with existing metadata")
 		}
@@ -159,6 +172,9 @@ func (s *Store) ReportExports(date string) ([]domain.ReportExportRecord, error) 
 		var at int64
 		err := row.Scan(&v.ID, &v.UID, &v.WorkDate, &v.OutputDir, &v.PersonalPath, &v.CompanyPath, &v.PersonalSHA256, &v.CompanySHA256, &at)
 		v.CreatedAt = time.UnixMilli(at)
+		v.OutputDir = s.paths.ResolveLocal(v.OutputDir)
+		v.PersonalPath = s.paths.ResolveLocal(v.PersonalPath)
+		v.CompanyPath = s.paths.ResolveLocal(v.CompanyPath)
 		return v, err
 	}, date)
 }

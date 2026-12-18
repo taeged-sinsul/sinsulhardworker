@@ -97,7 +97,7 @@ func CleanText(s string) string {
 // (see ResolveMapping) and every table slot, clear range and the misc block
 // is emptied before today's values are written.
 func Patch(template []byte, m TemplateMapping, data ReportData, opts PatchOptions) (*PatchResult, error) {
-	f, err := excelize.OpenReader(bytes.NewReader(template))
+	f, err := openWorkbook(bytes.NewReader(template))
 	if err != nil {
 		return nil, fmt.Errorf("xlsx: open template: %w", err)
 	}
@@ -380,7 +380,7 @@ func maxf(a, b float64) float64 {
 
 // verify reopens the final workbook and checks every invariant.
 func verify(out []byte, m TemplateMapping, res *PatchResult, formulas map[string]string, template []byte) error {
-	f, err := excelize.OpenReader(bytes.NewReader(out))
+	f, err := openWorkbook(bytes.NewReader(out))
 	if err != nil {
 		return fmt.Errorf("xlsx: reopen validation: %w", err)
 	}
@@ -410,7 +410,7 @@ func verify(out []byte, m TemplateMapping, res *PatchResult, formulas map[string
 		if got != strconv.Itoa(res.DateSerial) {
 			return fmt.Errorf("xlsx: reopen validation: date serial %q, want %d", got, res.DateSerial)
 		}
-		tf, err := excelize.OpenReader(bytes.NewReader(template))
+		tf, err := openWorkbook(bytes.NewReader(template))
 		if err == nil {
 			defer tf.Close()
 			before, _ := tf.GetCellStyle(m.Sheet, m.DateCell)

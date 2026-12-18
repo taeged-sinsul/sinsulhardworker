@@ -174,7 +174,7 @@ type AppSettings struct {
 func Defaults() AppSettings {
 	return AppSettings{PocketBaseURL: DefaultPocketBaseURL, SyncEnabled: true, TrayIcon: true, StartWithWindows: false, MinimizeToTray: true, CloseToTray: false, StartHiddenInTray: true,
 		S3Bucket: "shw-archive", AutoUploadS3: true, FlowMode: FlowPocketBase, FlowBaseURL: DefaultFlowBaseURL,
-		OutputFolderPattern: "{yymmdd}_업무일지", CompanyFilenamePattern: "일일업무보고_{author}_{yymmdd}.xlsx",
+		OutputFolderPattern: ReportFolderPattern, CompanyFilenamePattern: CompanyFilenamePattern,
 		DayCountMode: "calendar", CompanyTodayColDMode: "time_of_day", AIProvider: "openai", AIModel: DefaultOpenAIModel,
 		UpdateRepository: DefaultUpdateRepository, AutoCheckUpdates: true,
 		AlarmEscalateMinutes: 10, AlarmMonitorMode: "cursor"}

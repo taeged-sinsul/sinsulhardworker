@@ -146,7 +146,7 @@ func fieldOf(text string) string {
 // sheets and, unless m.Detect is "off", detects the header cells, the
 // numbered tables, the misc block and the ranges cleared before writing.
 func ResolveMapping(template []byte, m TemplateMapping) (TemplateMapping, error) {
-	f, err := excelize.OpenReader(bytes.NewReader(template))
+	f, err := openWorkbook(bytes.NewReader(template))
 	if err != nil {
 		return m, fmt.Errorf("xlsx: open template: %w", err)
 	}

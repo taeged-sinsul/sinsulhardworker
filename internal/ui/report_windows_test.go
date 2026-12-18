@@ -41,7 +41,8 @@ func setupReport(t *testing.T) (*sqlite.Store, domain.AppSettings, string) {
 	check(t, err)
 	t.Cleanup(func() { store.Close() })
 	settings := domain.Defaults()
-	settings.OutputRootDir = filepath.Join(dir, "out")
+	// The app under test uses <dir>/data, so its reports land here.
+	settings.OutputRootDir = domain.PathsFor(filepath.Join(dir, "data")).ReportsDir()
 	settings.CompanyTemplatePath = filepath.Join(dir, "sample.xlsx")
 	settings.AuthorName = "A"
 	f := excelize.NewFile()
@@ -103,12 +104,12 @@ func TestProviderSwitching(t *testing.T) {
 }
 
 func TestOfflineDraft(t *testing.T) {
-	s, settings, _ := setupReport(t)
+	s, settings, dir := setupReport(t)
 	now := time.Now()
 	id, err := s.AddOneOff("Task", "Details", now, now, false)
 	check(t, err)
 	check(t, s.Complete(id, now, "Details"))
-	d, err := generateDraft(context.Background(), s, settings, now)
+	d, err := generateDraft(context.Background(), s, domain.PathsFor(filepath.Join(dir, "data")), settings, now)
 	check(t, err)
 	if !strings.Contains(d.status, "OpenAI") || !strings.Contains(d.status, "API 키 없음") || !strings.Contains(d.status, "오프라인") {
 		t.Fatal(d.status)
@@ -224,7 +225,7 @@ func exportDraft(t *testing.T, store *sqlite.Store, settings domain.AppSettings)
 	id, err := store.AddOneOff("Task", "Details", now, now, false)
 	check(t, err)
 	check(t, store.Complete(id, now, "Details"))
-	d, err := generateDraft(context.Background(), store, settings, now)
+	d, err := generateDraft(context.Background(), store, domain.PathsFor(filepath.Dir(settings.OutputRootDir)), settings, now)
 	check(t, err)
 	return d.DualDraft
 }
@@ -898,7 +899,9 @@ func TestDesktopReport(t *testing.T) {
 	click("지우기")
 	checkKey("교체-테스트")
 	click("저장")
-	if _, err := s.Secret(platform.FlowToken); !errors.Is(err, sql.ErrNoRows) || !hasStatus("○ 미등록") {
+	// The page rebuilds after the save; wait for the refreshed key preview.
+	wait("explicit deletion", func() bool { return hasStatus("○ 미등록") })
+	if _, err := s.Secret(platform.FlowToken); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("explicit deletion failed", err)
 	}
 	// Signals share the silent popup but provide a separate dismiss action.

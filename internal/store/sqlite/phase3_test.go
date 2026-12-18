@@ -21,7 +21,7 @@ func TestV4Migration(t *testing.T) {
  INSERT INTO settings(id,data) VALUES(1,'{"SyncEnabled":false}');
  CREATE TABLE activity_logs(id TEXT);`)
 	check(t, err)
-	s := &Store{db}
+	s := &Store{db: db}
 	if s.migrate() == nil || count(t, s, "PRAGMA user_version") != 3 || count(t, s, "SELECT count(*) FROM pragma_table_info('work_items') WHERE name='attachments_json'") != 0 {
 		t.Fatal("partial v4 migration")
 	}

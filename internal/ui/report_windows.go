@@ -49,7 +49,8 @@ type draftResult struct {
 	status string
 }
 
-func generateDraft(ctx context.Context, store *sqlite.Store, s domain.AppSettings, day time.Time) (*draftResult, error) {
+// Resolve moved templates and always look for journals in the portable reports folder.
+func generateDraft(ctx context.Context, store *sqlite.Store, paths domain.PortablePaths, s domain.AppSettings, day time.Time) (*draftResult, error) {
 	in := dual.Input{Date: day, Author: s.AuthorName, DayCountMode: markdown.DayCountMode(s.DayCountMode), ColumnDMode: s.CompanyTodayColDMode}
 	var err error
 	if s.HireDate != "" {
@@ -59,23 +60,23 @@ func generateDraft(ctx context.Context, store *sqlite.Store, s domain.AppSetting
 		}
 	}
 	if s.PersonalTemplatePath != "" {
-		b, err := os.ReadFile(s.PersonalTemplatePath)
+		b, err := os.ReadFile(paths.ResolveLocal(s.PersonalTemplatePath))
 		if err != nil {
 			return nil, step("개인 템플릿을 읽지 못했습니다.", err)
 		}
 		in.PersonalTemplate = string(b)
 	}
-	in.CompanyTemplate, err = os.ReadFile(s.CompanyTemplatePath)
+	in.CompanyTemplate, err = os.ReadFile(paths.ResolveLocal(s.CompanyTemplatePath))
 	if err != nil {
 		return nil, step("회사 템플릿을 읽지 못했습니다.", err)
 	}
 	if len(in.CompanyTemplate) == 0 {
 		return nil, ko("회사 템플릿 파일이 비어 있습니다.")
 	}
-	if _, err = os.Stat(s.OutputRootDir); err == nil {
-		in.JournalRoot = s.OutputRootDir
+	if _, err = os.Stat(paths.ReportsDir()); err == nil {
+		in.JournalRoot = paths.ReportsDir()
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, step("출력 폴더를 확인하지 못했습니다.", err)
+		return nil, step("보고서 폴더를 확인하지 못했습니다.", err)
 	}
 	n, err := store.DailyNote(day.Format(time.DateOnly))
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -143,7 +144,7 @@ func (a *app) generate() {
 	a.busyChanged()
 	a.progress("일지 작성 중…")
 	a.background(func() func() {
-		d, err := generateDraft(a.ctx, a.store, s, day)
+		d, err := generateDraft(a.ctx, a.store, domain.PathsFor(a.DataDir), s, day)
 		return func() {
 			a.busy = false
 			a.busyChanged()
@@ -556,8 +557,8 @@ func recoverExports(ctx context.Context, store *sqlite.Store, root string) ([]du
 
 // reconcileExports recovers pending exports in the background at startup.
 func (a *app) reconcileExports() {
-	root := a.settings.OutputRootDir
-	if a.Isolated || root == "" || a.store == nil {
+	root := domain.PathsFor(a.DataDir).ReportsDir()
+	if a.Isolated || a.DataDir == "" || a.store == nil {
 		return
 	}
 	a.background(func() func() {
@@ -659,27 +660,26 @@ func (f *reviewForm) export() {
 	f.commit()
 	f.render(f.row)
 	d, s := f.draft, f.settings
+	// Reports always go to <data>/reports with the fixed folder and file names.
+	root := domain.PathsFor(f.DataDir).ReportsDir()
 	for k, count := range d.Counters {
 		if k != "misc" && count.Used > count.Capacity && !f.confirm("템플릿 행 수를 넘는 행이 있습니다. 넘는 행을 빼고 저장할까요?") {
 			return
 		}
 	}
 	// Record exports an earlier run published but never recorded.
-	if s.OutputRootDir != "" {
-		recorded, err := recoverExports(f.ctx, f.store, s.OutputRootDir)
-		f.recovered(recorded, err)
-	}
-	result, err := dual.Export(d, dual.ExportOptions{OutputRootDir: s.OutputRootDir, FolderPattern: s.OutputFolderPattern, CompanyPattern: s.CompanyFilenamePattern, Measurer: xlsx.GDIMeasurer{}})
+	f.recovered(recoverExports(f.ctx, f.store, root))
+	result, err := dual.Export(d, dual.ExportOptions{OutputRootDir: root, Measurer: xlsx.GDIMeasurer{}})
 	if err != nil {
 		f.warn(step("일지를 저장하지 못했습니다.", err))
 		return
 	}
 	f.modified = false
-	recorded, err := recordExport(f.ctx, f.store, s.OutputRootDir, *result)
+	recorded, err := recordExport(f.ctx, f.store, root, *result)
 	if !recorded {
 		// The files exist; keep the result so 이력 다시 기록 records the same
 		// export instead of writing another one.
-		f.unrecorded, f.exportRoot = result, s.OutputRootDir
+		f.unrecorded, f.exportRoot = result, root
 		f.exported(*result)
 		f.caution(step(exportHistoryPending, err))
 		return

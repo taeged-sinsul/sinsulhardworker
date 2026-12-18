@@ -64,7 +64,7 @@ func InspectTemplate(path string) (*TemplateInfo, error) {
 // enums, and reports drift between the template and the mapping. Nothing is
 // hardcoded: every enum comes from the workbook itself.
 func Inspect(template []byte, m TemplateMapping) (*TemplateInfo, error) {
-	f, err := excelize.OpenReader(bytes.NewReader(template))
+	f, err := openWorkbook(bytes.NewReader(template))
 	if err != nil {
 		return nil, fmt.Errorf("xlsx: open template: %w", err)
 	}

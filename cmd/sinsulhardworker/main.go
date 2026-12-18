@@ -48,11 +48,17 @@ func run() error {
 	due := flag.String("due", "", "local due time today (HH:MM)")
 	startup := flag.String("startup", "", "explicitly set login startup to on or off")
 	template := flag.String("template", "", "daily report template path")
-	output := flag.String("output", "", "new daily report path")
+	output := flag.String("output", "", "new .xlsx filename under data/reports")
 	sheet := flag.String("sheet", "Sheet1", "daily report sheet")
 	flag.Parse()
 	add := *title != "" || *received != "" || *due != ""
-	report := *template != "" || *output != ""
+	report := *template != ""
+	if *output != "" && !report {
+		return errors.New("--output requires --template")
+	}
+	if *output == "" {
+		*output = "daily.xlsx"
+	}
 	modes := 0
 	for _, active := range []bool{add, report, *demo, *startup != ""} {
 		if active {
@@ -69,28 +75,42 @@ func run() error {
 	name := "SinsulHardWorker"
 	dir := *root
 	var err error
-	switch {
-	case *demo || (*smoke && *root == ""):
-		name += "Test"
-		dir, err = os.MkdirTemp("", "shw-test-")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(dir)
-	case isolated:
+	if dir != "" && !*demo {
 		dir, err = filepath.Abs(dir)
 		if err != nil {
 			return err
 		}
 		name += fmt.Sprintf("-%x", sha256.Sum256([]byte(strings.ToLower(dir))))[:17]
-	default:
-		base, e := os.UserConfigDir()
+	} else {
+		exe, e := os.Executable()
 		if e != nil {
 			return e
 		}
-		dir = filepath.Join(base, name, "data")
+		dir = filepath.Join(filepath.Dir(exe), "data")
 	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
+	paths := domain.PathsFor(dir)
+	if err = checkStorage(paths); err != nil {
+		return err
+	}
+	if err = os.MkdirAll(paths.TmpDir(), 0700); err != nil {
+		return err
+	}
+	if *demo || (*smoke && *root == "") {
+		name += "Test"
+		dir, err = os.MkdirTemp(paths.TmpDir(), "shw-test-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		paths = domain.PathsFor(dir)
+		if err = os.MkdirAll(paths.TmpDir(), 0700); err != nil {
+			return err
+		}
+	}
+	if err = os.Setenv("TEMP", paths.TmpDir()); err != nil {
+		return err
+	}
+	if err = os.Setenv("TMP", paths.TmpDir()); err != nil {
 		return err
 	}
 	release, err := platform.SingleInstance(name)
@@ -111,25 +131,23 @@ func run() error {
 	if release != nil {
 		defer release()
 	}
-	if !isolated && release != nil {
-		if err = importPhase0(name, dir); err != nil {
-			return err
-		}
-	}
-	store, err := sqlite.Open(filepath.Join(dir, "work.db"))
+	store, err := sqlite.Open(paths.DBPath())
 	if err != nil {
 		return err
 	}
 	defer store.Close()
 	if report {
-		return export(store, *template, *output, *sheet)
+		if !domain.IsPortableFilename(*output) || !strings.EqualFold(filepath.Ext(*output), ".xlsx") {
+			return errors.New("--output must be a single .xlsx filename")
+		}
+		if err = os.MkdirAll(paths.ReportsDir(), 0700); err != nil {
+			return err
+		}
+		return export(store, *template, filepath.Join(paths.ReportsDir(), *output), *sheet)
 	}
 	settings, err := store.Settings()
 	if err != nil {
 		return err
-	}
-	if settings.OutputRootDir == "" {
-		settings.OutputRootDir = filepath.Join(dir, "reports")
 	}
 	if *startup != "" {
 		if err = settings.ApplyStartup(platform.Startup{}, *startup == "on"); err != nil {
@@ -175,14 +193,10 @@ func run() error {
 		options.Remote = syncengine.NewPBRemote(version)
 		options.Engine = syncengine.NewEngine(store, options.Remote, platform.Credentials{Store: store}, dir)
 		defer options.Engine.Stop()
-		exe, e := os.Executable()
-		if e != nil {
-			return e
-		}
 		options.AfterInit = func() error {
 			var cleanup error
 			for range 30 {
-				cleanup = updater.CleanupOld(nil, exe)
+				cleanup = updater.Cleanup(paths.UpdatesTmpDir())
 				if cleanup == nil {
 					return nil
 				}
@@ -192,6 +206,38 @@ func run() error {
 		}
 	}
 	return ui.Run(name, version, store, settings, options)
+}
+
+// Check parents before children, before SQLite or a dependency writes through
+// a pre-existing link. Lstat reports Windows junctions as non-directories.
+func checkStorage(p domain.PortablePaths) error {
+	for _, path := range []string{p.DataDir, p.TmpDir(), p.ExcelizeTmpDir(), p.UpdatesTmpDir(),
+		p.LogsDir(), p.ReportsDir(), p.TemplatesDir(), p.BackupsDir(), p.ManagedDir(), p.AttachmentsDir()} {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("데이터 폴더에 연결 경로나 파일을 사용할 수 없습니다. %s", path)
+		}
+	}
+	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+		path := p.DBPath() + suffix
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("데이터베이스 경로에 일반 파일만 사용할 수 있습니다. %s", path)
+		}
+	}
+	return nil
 }
 
 func export(s *sqlite.Store, template, path, sheet string) error {
@@ -216,24 +262,4 @@ func export(s *sqlite.Store, template, path, sheet string) error {
 		os.Remove(path)
 	}
 	return err
-}
-
-// importPhase0 copies a Phase 0 database from LocalAppData on the first
-// launch that has no database yet. The old file is left in place.
-func importPhase0(name, dir string) error {
-	base, err := os.UserCacheDir() // %LocalAppData% on Windows
-	if err != nil {
-		return nil
-	}
-	dst := filepath.Join(dir, "work.db")
-	for _, src := range []string{filepath.Join(base, name, "data", "work.db"), filepath.Join(base, name, "work.db")} {
-		copied, err := sqlite.ImportLegacy(src, dst)
-		if err != nil {
-			return fmt.Errorf("이전 버전 데이터베이스(%s)를 옮기지 못했습니다. 이 파일의 이름을 바꾸면 새 데이터베이스로 시작합니다: %w", src, err)
-		}
-		if copied {
-			return nil
-		}
-	}
-	return nil
 }

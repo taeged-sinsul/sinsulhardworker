@@ -72,7 +72,7 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 		}
 		return p
 	}
-	// Inputs of the 템플릿 tab: personal, company, filename rule, author, hire date.
+	// Inputs of the 템플릿 tab: personal, company, author, hire date.
 	edit := func(i int) *control {
 		t.Helper()
 		p := page()
@@ -135,9 +135,9 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 
 	// Cancel stays on the tab with the edit.
 	open()
-	edit(3).set("변경")
+	edit(2).set("변경")
 	leave([]co.ID{co.ID_CANCEL})
-	if a.tab != settingsTab || edit(3).value() != "변경" || len(asked) != 1 || asked[0] != settingsUnsavedAsk {
+	if a.tab != settingsTab || edit(2).value() != "변경" || len(asked) != 1 || asked[0] != settingsUnsavedAsk {
 		t.Fatal("cancel", a.tab, asked)
 	}
 	// No discards the edit and leaves.
@@ -146,11 +146,11 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 		t.Fatal("discard", a.tab, saved())
 	}
 	open()
-	if edit(3).value() != "A" || page().hasUnsavedChanges() {
-		t.Fatal("discarded edit still shown", edit(3).value())
+	if edit(2).value() != "A" || page().hasUnsavedChanges() {
+		t.Fatal("discarded edit still shown", edit(2).value())
 	}
 	// Yes saves and leaves.
-	edit(3).set("새 이름")
+	edit(2).set("새 이름")
 	leave([]co.ID{co.ID_YES})
 	if a.tab != linksTab || saved() != "새 이름" || a.status != settingsSaved {
 		t.Fatal("save on leave", a.tab, saved(), a.status)
@@ -172,10 +172,10 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 	// A missing personal template: No keeps the form, Yes clears it and saves the rest.
 	gone := filepath.Join(dir, "없는 개인 양식.md")
 	edit(0).set(gone)
-	edit(3).set("세 번째")
+	edit(2).set("세 번째")
 	answers, asked = []co.ID{co.ID_NO}, nil
 	click("저장")
-	if len(asked) != 1 || asked[0] != personalTemplateMissingAsk || edit(0).value() != gone || edit(3).value() != "세 번째" || saved() != "새 이름" {
+	if len(asked) != 1 || asked[0] != personalTemplateMissingAsk || edit(0).value() != gone || edit(2).value() != "세 번째" || saved() != "새 이름" {
 		t.Fatal("declined clear", asked, saved())
 	}
 	if a.status != "개인 템플릿을 앱 폴더에 저장하지 못했습니다. 지정한 파일 또는 폴더를 찾을 수 없습니다." {
@@ -222,7 +222,7 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 	edit(1).set(managedCompany)
 
 	// A save refused during sync is reported, not silently dropped.
-	edit(3).set("동기화 중")
+	edit(2).set("동기화 중")
 	a.syncBusy = true
 	click("저장")
 	a.syncBusy = false
@@ -230,7 +230,7 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 		t.Fatal("busy save", a.status, saved())
 	}
 	assertKorean(t, a.status)
-	edit(3).set("세 번째")
+	edit(2).set("세 번째")
 	if page().hasUnsavedChanges() {
 		t.Fatal("restored value still unsaved")
 	}
@@ -257,9 +257,9 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 		}
 	}
 	edited := func(c *control) { t.Helper(); page().onEdit(c) }
-	hireDate := edit(4).value()
-	edit(3).set("실시간")
-	edited(edit(3))
+	hireDate := edit(3).value()
+	edit(2).set("실시간")
+	edited(edit(2))
 	if !subTabs[1].dirty || subTabs[0].dirty || saveButton.kind != ctlPrimary ||
 		page().notice.text() != fmt.Sprintf(settingsDirtyKO, 1) || page().notice.tone != toneWarn {
 		t.Fatal("live dirty state", page().notice.text())
@@ -267,21 +267,21 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 
 	// An invalid value is refused without a question or message box: the
 	// input is outlined with an inline caption and the chip turns red.
-	edit(4).set("2024/13/40")
-	edited(edit(4))
+	edit(3).set("2024/13/40")
+	edited(edit(3))
 	if page().notice.text() != fmt.Sprintf(settingsDirtyKO, 2) {
 		t.Fatal("dirty count", page().notice.text())
 	}
 	answers, asked = nil, nil
 	click("저장")
-	if len(asked) != 0 || !edit(4).invalid || edit(4).invalidText == "" || !strings.HasPrefix(a.status, "입사일은 YYYY-MM-DD") ||
+	if len(asked) != 0 || !edit(3).invalid || edit(3).invalidText == "" || !strings.HasPrefix(a.status, "입사일은 YYYY-MM-DD") ||
 		a.statusTone != toneError || page().notice.text() != saveFailedChip || page().notice.tone != toneError || saved() != "세 번째" {
 		t.Fatal("inline validation", asked, a.status, page().notice.text())
 	}
 	// Editing the field clears its mark.
-	edit(4).set(hireDate)
-	edited(edit(4))
-	if edit(4).invalid {
+	edit(3).set(hireDate)
+	edited(edit(3))
+	if edit(3).invalid {
 		t.Fatal("invalid mark kept after an edit")
 	}
 
@@ -306,9 +306,9 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 		t.Fatal("invalid field on another tab", p.active, a.status)
 	}
 	bucket.set(oldBucket)
-	edit3 := func() *control { p.selectGroup(groupTemplate - 1); return edit(3) }
-	edit3().set("세 번째")
-	edited(edit(3))
+	p.selectGroup(groupTemplate - 1)
+	edit(2).set("세 번째")
+	edited(edit(2))
 	if page().hasUnsavedChanges() || subTabs[1].dirty || saveButton.kind != ctlSecondary {
 		t.Fatal("reverted edits still dirty")
 	}

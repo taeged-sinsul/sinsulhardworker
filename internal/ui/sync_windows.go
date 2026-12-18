@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"time"
 
 	"github.com/rodrigocfd/windigo/co"
@@ -125,9 +124,8 @@ func (a *app) reloadSyncData(rebuild bool) {
 		a.fault(step("설정을 불러오지 못했습니다.", err))
 		return
 	}
-	if v.OutputRootDir == "" {
-		v.OutputRootDir = filepath.Join(a.DataDir, "reports")
-	}
+	// Report output and template paths always resolve inside the data folder.
+	domain.PathsFor(a.DataDir).ApplySettings(&v)
 	a.settings = v
 	if !a.dirty && a.note != nil {
 		// Leave the caret and undo history intact for echoes of local notes.
@@ -360,7 +358,7 @@ func (p *page) syncPreferences(personal, company *control) (server, email, auto,
 	})
 	backup := p.button(528, 536, 136, "DB 백업 업로드", false, func() {
 		p.syncAction("백업 업로드 중…", "백업을 서버에 저장했습니다.", false, func(ctx context.Context) error {
-			return p.Engine.UploadDBBackup(ctx, filepath.Join(p.DataDir, "backups"))
+			return p.Engine.UploadDBBackup(ctx, domain.PathsFor(p.DataDir).BackupsDir())
 		})
 	})
 	var restore *control

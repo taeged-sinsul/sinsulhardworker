@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 )
 
 type FileSystem interface {
@@ -28,20 +30,54 @@ func (OS) Launch(path string, args ...string) error {
 	return nil
 }
 
-// Only call CleanupOld after the replacement has successfully initialized.
-func CleanupOld(files FileSystem, exe string) error {
-	if files == nil {
-		files = OS{}
+var stagingDir = regexp.MustCompile(`^shw-update-[0-9]+$`)
+
+// Cleanup runs after successful initialization. Only remove known regular files
+// in our staging directories. Never walk or recursively remove the data tree.
+func Cleanup(root string) error {
+	if !filepath.IsAbs(root) {
+		return errors.New("absolute update directory required")
 	}
-	err := files.Remove(exe + ".old")
+	entries, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !stagingDir.MatchString(entry.Name()) {
+			continue
+		}
+		dir := filepath.Join(root, entry.Name())
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		empty := true
+		for _, f := range files {
+			switch f.Name() {
+			case archiveName, replacementName, backupName:
+				if f.Type().IsRegular() {
+					if err := os.Remove(filepath.Join(dir, f.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+						return err
+					}
+					continue
+				}
+			}
+			empty = false
+		}
+		if empty {
+			if err := os.Remove(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func swap(files FileSystem, exe, temp string) error {
-	old := exe + ".old"
+	old := filepath.Join(filepath.Dir(temp), backupName)
 	if _, err := files.Lstat(old); err == nil {
 		return errors.New("previous backup still exists")
 	} else if !errors.Is(err, fs.ErrNotExist) {

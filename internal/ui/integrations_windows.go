@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,6 +23,7 @@ import (
 	"sinsulhardworker/internal/domain"
 	platform "sinsulhardworker/internal/platform/windows"
 	"sinsulhardworker/internal/remote/pbclient"
+	"sinsulhardworker/internal/report/xlsx"
 )
 
 func (p *page) integrations() {
@@ -240,13 +242,10 @@ func (p *page) inbox() func() {
 		}, nil, nil)
 	})
 	attachment = p.button(896, 560, 150, "첨부파일 저장", false, func() {
-		sig, bucket := current.sig, p.settings.S3Bucket
-		dir := p.pickFolder("첨부파일을 저장할 폴더 선택", p.settings.OutputRootDir)
-		if dir == "" {
-			return
-		}
+		// Attachments always go to <data>/attachments; no folder is asked for.
+		sig, bucket, dir := current.sig, p.settings.S3Bucket, domain.PathsFor(p.DataDir).AttachmentsDir()
 		p.perform("첨부파일 저장 중…", func(ctx context.Context) (string, error) {
-			return "첨부파일을 저장했습니다.", p.saveAttachments(ctx, sig, bucket, dir)
+			return attachmentsSaved + "  ·  " + dir, p.saveAttachments(ctx, sig, bucket, dir)
 		}, nil, nil)
 	})
 	attachment.EnableWindow(false)
@@ -342,6 +341,9 @@ func copyText(owner win.HWND, text string) error {
 	return clip.SetClipboardData(co.CF_UNICODETEXT, raw)
 }
 
+// saveAttachments downloads the attachments of sig into dir, creating it as
+// needed. Names are checked so a file never leaves dir, and an existing file
+// is never overwritten.
 func (p *page) saveAttachments(ctx context.Context, sig domain.Signal, bucket, dir string) error {
 	var payload pbclient.WatcherMatchPayload
 	_ = json.Unmarshal([]byte(sig.PayloadJSON), &payload)
@@ -359,7 +361,7 @@ func (p *page) saveAttachments(ctx context.Context, sig domain.Signal, bucket, d
 				break
 			}
 		}
-		if strings.TrimSpace(name) != name || strings.HasSuffix(name, ".") || !filepath.IsLocal(name) || filepath.Base(name) != name || strings.ContainsAny(name, "/\\:") {
+		if !domain.IsPortableFilename(name) {
 			return ko("첨부파일 이름이 올바르지 않습니다.")
 		}
 		b, err := p.Engine.DownloadS3(ctx, target, key)
@@ -369,7 +371,10 @@ func (p *page) saveAttachments(ctx context.Context, sig domain.Signal, bucket, d
 		if sha != "" && !strings.EqualFold(sha, fmt.Sprintf("%x", sha256.Sum256(b))) {
 			return ko("첨부파일이 손상되어 저장하지 않았습니다.")
 		}
-		out, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return step("첨부파일 폴더를 만들지 못했습니다.", err)
+		}
+		out, err := createNew(filepath.Join(dir, name))
 		if err != nil {
 			return err
 		}
@@ -380,6 +385,27 @@ func (p *page) saveAttachments(ctx context.Context, sig domain.Signal, bucket, d
 		}
 	}
 	return nil
+}
+
+// insideDir reports whether path is dir or lies below it.
+func insideDir(dir, path string) bool {
+	if dir == "" || path == "" || !filepath.IsAbs(path) {
+		return false
+	}
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+// createNew creates path exclusively. When the name is taken it tries
+// name_2.ext, name_3.ext and so on, so an existing file is never replaced.
+func createNew(path string) (*os.File, error) {
+	for n := 1; n < 10000; n++ {
+		out, err := os.OpenFile(xlsx.Candidate(path, n), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if !errors.Is(err, fs.ErrExist) {
+			return out, err
+		}
+	}
+	return nil, fmt.Errorf("no free file name for %s", path)
 }
 
 func (p *page) managedFiles() func() {
@@ -409,7 +435,11 @@ func (p *page) managedFiles() func() {
 	var ids []int64
 	var current domain.ManagedFile
 	var up, down, del *control
+	// Downloads land only in <data>/managed; a picked file elsewhere is only
+	// read as an upload source and is never replaced.
+	paths := domain.PathsFor(p.DataDir)
 	fill := func(f domain.ManagedFile) {
+		f.LocalPath = paths.ResolveLocal(f.LocalPath)
 		current = f
 		name.set(f.Name)
 		local.set(f.LocalPath)
@@ -449,10 +479,9 @@ func (p *page) managedFiles() func() {
 			p.warn(ko("변경한 파일 정보를 먼저 저장해 주세요."))
 			return
 		}
-		if !upload && f.LocalPath != "" {
-			if !p.confirm("최신본으로 이 PC의 파일을 교체합니다. 업로드하지 않은 변경 내용은 사라집니다. 계속할까요?") {
-				return
-			}
+		// A previous download can still exist after the upload source changed.
+		if !upload && !p.confirm("데이터 폴더에 최신본을 내려받습니다. 기존 관리 사본에서 업로드하지 않은 변경 내용은 사라집니다. 계속할까요?") {
+			return
 		}
 		p.perform("파일 동기화 중…", func(ctx context.Context) (string, error) {
 			if upload {
@@ -465,12 +494,16 @@ func (p *page) managedFiles() func() {
 			if err != nil {
 				return "", err
 			}
-			switch strings.ToLower(filepath.Ext(saved.LocalPath)) {
+			target := paths.ResolveLocal(saved.LocalPath)
+			if !insideDir(paths.ManagedDir(), target) {
+				return "", ko(managedOutside)
+			}
+			switch strings.ToLower(filepath.Ext(target)) {
 			case ".xlsx", ".docx", ".pdf", ".csv", ".txt", ".md":
 			default:
 				return "", ko("내려받았습니다. 이 형식은 폴더에서 직접 열어 주세요.")
 			}
-			path, err := windows.UTF16PtrFromString(saved.LocalPath)
+			path, err := windows.UTF16PtrFromString(target)
 			if err != nil {
 				return "", err
 			}

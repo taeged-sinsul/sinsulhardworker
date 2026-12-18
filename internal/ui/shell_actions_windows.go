@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"path/filepath"
 	"time"
 
 	"github.com/rodrigocfd/windigo/co"
@@ -119,7 +118,7 @@ func (a *app) refresh() {
 		}
 		a.today = date
 		a.background(func() func() {
-			err := a.store.BackupDaily(filepath.Join(a.DataDir, "backups"), 7)
+			err := a.store.BackupDaily(domain.PathsFor(a.DataDir).BackupsDir(), 7)
 			return func() {
 				if err != nil {
 					a.fault(step("로컬 백업을 만들지 못했습니다.", err))

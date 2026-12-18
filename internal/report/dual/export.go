@@ -12,29 +12,28 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"sinsulhardworker/internal/ai"
+	"sinsulhardworker/internal/domain"
 	"sinsulhardworker/internal/report/xlsx"
 )
 
 // Default naming patterns.
 const (
-	DefaultFolderPattern   = "{yymmdd}_업무일지"
+	DefaultFolderPattern   = domain.ReportFolderPattern
 	DefaultPersonalPattern = "{yyyy-mm-dd}.md"
-	DefaultCompanyPattern  = "일일업무보고_{author}_{yymmdd}.xlsx"
+	DefaultCompanyPattern  = domain.CompanyFilenamePattern
 )
 
 // ExportOptions control where and how both files are written.
 type ExportOptions struct {
-	OutputRootDir   string
-	FolderPattern   string // default DefaultFolderPattern
-	PersonalPattern string // default DefaultPersonalPattern
-	CompanyPattern  string // default DefaultCompanyPattern
-	OnExists        xlsx.OnExists
-	Sanitize        *xlsx.SanitizeOptions // nil: xlsx.DefaultSanitize()
-	Measurer        xlsx.TextMeasurer
-	AllowBlocking   bool // export despite block-severity warnings (e.g. leaks)
-	Now             func() time.Time
+	OutputRootDir string
+	OnExists      xlsx.OnExists
+	Sanitize      *xlsx.SanitizeOptions // nil: xlsx.DefaultSanitize()
+	Measurer      xlsx.TextMeasurer
+	AllowBlocking bool // export despite block-severity warnings (e.g. leaks)
+	Now           func() time.Time
 }
 
 // ExportResult lists what was written.
@@ -58,6 +57,16 @@ var ErrBlocked = errors.New("dual: draft has blocking warnings (possible private
 // ExpandPattern fills {yymmdd} {yyyymmdd} {yyyy-mm-dd} {yyyy} {mm} {dd}
 // {author} and sanitizes each path segment for Windows.
 func ExpandPattern(pattern string, date time.Time, author string) (string, error) {
+	author = strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) || strings.ContainsRune(`/\:*?"<>|`, c) {
+			return -1
+		}
+		return c
+	}, author)
+	author = strings.Trim(strings.ReplaceAll(author, "..", ""), ". ")
+	if author == "" && pattern == DefaultCompanyPattern {
+		pattern = domain.FallbackCompanyFilenamePattern
+	}
 	r := strings.NewReplacer(
 		"{yymmdd}", date.Format("060102"), "{yyyymmdd}", date.Format("20060102"),
 		"{yyyy-mm-dd}", date.Format(time.DateOnly), "{yyyy}", date.Format("2006"),
@@ -92,15 +101,8 @@ func sum(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-func or(v, def string) string {
-	if v == "" {
-		return def
-	}
-	return v
-}
-
 // Export writes the personal .md, company .xlsx and sidecar .json into
-// <OutputRootDir>/<FolderPattern>/. All three are staged, validated and then
+// <OutputRootDir>/<yymmdd>_업무일지/. All three are staged, validated and then
 // committed under one shared collision suffix; any failure rolls back the
 // files already committed. Existing files are never overwritten.
 // Record the result using ExportID, then acknowledge it with CompletePendingExport.
@@ -124,15 +126,15 @@ func Export(d *DualDraft, o ExportOptions) (*ExportResult, error) {
 	if o.Now != nil {
 		now = o.Now
 	}
-	sub, err := ExpandPattern(or(o.FolderPattern, DefaultFolderPattern), d.Date, d.Author)
+	sub, err := ExpandPattern(DefaultFolderPattern, d.Date, d.Author)
 	if err != nil {
 		return nil, err
 	}
-	pName, err := ExpandPattern(or(o.PersonalPattern, DefaultPersonalPattern), d.Date, d.Author)
+	pName, err := ExpandPattern(DefaultPersonalPattern, d.Date, d.Author)
 	if err != nil {
 		return nil, err
 	}
-	cName, err := ExpandPattern(or(o.CompanyPattern, DefaultCompanyPattern), d.Date, d.Author)
+	cName, err := ExpandPattern(DefaultCompanyPattern, d.Date, d.Author)
 	if err != nil {
 		return nil, err
 	}

@@ -111,6 +111,7 @@ func TestUpdaterKO(t *testing.T) {
 		updateErrorKO(errors.New("release asset unavailable (HTTP 404)"), false, false),
 		updateErrorKO(errors.New("unexpected raw failure"), true, false),
 		updateErrorKO(updater.ErrSignature, true, false), updateErrorKO(updater.ErrChecksum, true, false),
+		updateErrorKO(updater.ErrArchive, true, false),
 	} {
 		assertKorean(t, msg)
 	}

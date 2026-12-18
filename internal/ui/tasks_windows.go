@@ -540,7 +540,7 @@ func (a *app) folder(path string) {
 		return
 	}
 	if !filepath.IsAbs(path) {
-		a.warn(ko("폴더의 전체 경로를 입력해 주세요. 예: C:\\업무일지"))
+		a.warn(ko("폴더 경로가 올바르지 않습니다. 경로를 확인해 주세요."))
 		return
 	}
 	info, err := os.Stat(path)
@@ -589,6 +589,8 @@ func (p *page) history() {
 	p.cols = []span{{contentL, 520}, {536, contentR}}
 	p.yb = 450
 	p.heading(248, 22, 400, "이력")
+	// Stored export paths follow the portable folder when it is moved.
+	paths := domain.PathsFor(p.DataDir)
 	dates := p.list(248, 76, 272, 574, []string{"기록 날짜", "보고서"}, 176, 0)
 	dates.empty = "아직 기록이 없습니다"
 	dates.columnTone = []int{0, muted}
@@ -629,7 +631,7 @@ func (p *page) history() {
 			preview.set(historyNoReport)
 			return
 		}
-		b, err := os.ReadFile(exports[i].PersonalPath)
+		b, err := os.ReadFile(paths.ResolveLocal(exports[i].PersonalPath))
 		if err != nil {
 			preview.set(friendlyErrorKO("저장한 개인 일지를 열 수 없습니다.", err))
 			return
@@ -653,7 +655,7 @@ func (p *page) history() {
 	p.right(func() {
 		open = p.button(1006, 602, 110, "폴더 열기", false, func() {
 			if i := reports.selectedRow(); i >= 0 && i < len(exports) {
-				p.folder(exports[i].OutputDir)
+				p.folder(paths.ResolveLocal(exports[i].OutputDir))
 			}
 		})
 	})

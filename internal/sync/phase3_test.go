@@ -146,7 +146,7 @@ func TestManagedTransfers(t *testing.T) {
 	must(t, e.SyncManagedFileDown(ctx, id))
 	f, err := e.store.GetManagedFile(id)
 	must(t, err)
-	if f.S3Bucket != "shw-archive" || f.S3Key != "users/account/managed/daily/sheet.xlsx" || f.Version != 1 || f.SHA256 != digest([]byte("first")) || len(r.uploaded) != 1 || r.downloadsS3 != 0 {
+	if f.S3Bucket != "shw-archive" || f.S3Key != "users/account/managed/daily/sheet.xlsx" || f.Version != 1 || f.SHA256 != digest([]byte("first")) || len(r.uploaded) != 1 || r.downloadsS3 != 1 {
 		t.Fatal(f)
 	}
 	r.objects[f.S3Key] = []byte("second")
@@ -164,7 +164,13 @@ func TestManagedTransfers(t *testing.T) {
 	must(t, e.SyncManagedFileDown(ctx, id))
 	data, err = os.ReadFile(dst)
 	must(t, err)
-	if string(data) != "second" || r.downloadsS3 != 2 {
+	if string(data) != "first" || filepath.Dir(f.LocalPath) != domain.PathsFor(e.dataDir).ManagedDir() {
+		t.Fatal("download changed external source", f)
+	}
+	dst = f.LocalPath
+	data, err = os.ReadFile(dst)
+	must(t, err)
+	if string(data) != "second" || r.downloadsS3 != 3 {
 		t.Fatal(string(data), r.downloadsS3)
 	}
 	must(t, os.WriteFile(dst, []byte("third"), 0600))

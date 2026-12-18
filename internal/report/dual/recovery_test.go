@@ -18,7 +18,7 @@ func fixturePending(t *testing.T, root string) (pending, [][]byte) {
 	sc := CompanySidecar{Schema: SidecarSchema, ExportID: rand.Text(), Date: "2026-12-15", GeneratedAt: time.Now().UTC(), CompanyFile: "report.xlsx", PersonalFile: "2026-12-15.md", CompanySHA256: sum([]byte("book")), PersonalSHA256: sum([]byte("notes"))}
 	b, err := json.Marshal(sc)
 	must(t, err)
-	p := pending{ExportResult{Dir: root, ExportID: sc.ExportID, WorkDate: sc.Date, GeneratedAt: sc.GeneratedAt, PersonalPath: filepath.Join(root, sc.PersonalFile), CompanyPath: filepath.Join(root, sc.CompanyFile), SidecarPath: filepath.Join(root, "report.json"), PersonalSHA256: sc.PersonalSHA256, CompanySHA256: sc.CompanySHA256, SidecarSHA256: sum(b)}, filepath.Join(root, pendingFolder)}
+	p := pending{ExportResult: ExportResult{Dir: root, ExportID: sc.ExportID, WorkDate: sc.Date, GeneratedAt: sc.GeneratedAt, PersonalPath: filepath.Join(root, sc.PersonalFile), CompanyPath: filepath.Join(root, sc.CompanyFile), SidecarPath: filepath.Join(root, "report.json"), PersonalSHA256: sc.PersonalSHA256, CompanySHA256: sc.CompanySHA256, SidecarSHA256: sum(b)}, folder: filepath.Join(root, pendingFolder)}
 	return p, [][]byte{[]byte("notes"), []byte("book"), b}
 }
 
@@ -148,4 +148,37 @@ func TestRecoveryPartialCollision(t *testing.T) {
 			t.Fatalf("not rolled back: %s", path)
 		}
 	}
+}
+
+func TestMovedPendingExport(t *testing.T) {
+	parent := t.TempDir()
+	old, current := filepath.Join(parent, "old"), filepath.Join(parent, "moved")
+	p, files := fixturePending(t, old)
+	must(t, publishExport(old, p.ExportResult, files))
+	must(t, os.Rename(old, current))
+	got, err := RecoverPendingExports(current)
+	must(t, err)
+	if len(got) != 1 || got[0].Dir != current || filepath.Dir(got[0].CompanyPath) != current {
+		t.Fatal(got)
+	}
+	must(t, CompletePendingExport(current, p.ExportID))
+}
+
+func TestRecoveryAfterExclusiveCopy(t *testing.T) {
+	root := t.TempDir()
+	p, files := fixturePending(t, root)
+	for i, b := range files {
+		must(t, p.writeStage(i, b))
+	}
+	// Simulate a completed, independent FAT copy before the remaining publishes.
+	must(t, os.WriteFile(p.PersonalPath, files[0], 0600))
+	p.copied[0] = true
+	must(t, p.writeManifest())
+	got, err := RecoverPendingExports(root)
+	must(t, err)
+	if len(got) != 1 || got[0].ExportID != p.ExportID {
+		t.Fatal(got)
+	}
+	must(t, CompletePendingExport(root, p.ExportID))
+	must(t, p.verify())
 }

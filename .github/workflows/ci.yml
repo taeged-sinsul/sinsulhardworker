@@ -17,7 +17,16 @@ jobs:
           go-version-file: go.mod
       - run: go test -count=1 ./...
       - run: go generate ./cmd/sinsulhardworker
-      - run: GOOS=windows GOARCH=amd64 go build -trimpath -o /tmp/check.exe ./cmd/sinsulhardworker
+      - name: Verify portable ZIP and test Ed25519 signing with ephemeral keys
+        shell: bash
+        run: |
+          GOOS=windows GOARCH=amd64 go build -trimpath -o sinsulhardworker.exe ./cmd/sinsulhardworker
+          go run ./cmd/packagezip v0.0.0-ci
+          sha256sum --check SHA256SUMS
+          keys=$(go run ./internal/updater/sign -keygen)
+          while IFS= read -r pair; do export "$pair"; done <<< "$keys"
+          go run ./internal/updater/sign
+          go run ./internal/updater/sign -verify
   windows:
     runs-on: windows-latest
     steps:

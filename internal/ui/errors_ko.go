@@ -132,8 +132,9 @@ const (
 	startupLabel    = "Windows 시작 시 트레이로 자동 실행"
 	startupTip      = "켜면 Windows에 로그인할 때 창 없이 트레이에서 시작합니다. 트레이 아이콘을 눌러 창을 엽니다."
 	backupTip       = "데이터 폴더에 매일 로컬 백업을 만들고 최근 7개를 보관합니다."
+	dataHint        = "일지·템플릿·백업을 모두 이 폴더에 보관"
+	authorHint      = "보고서에 들어갈 작성자와 기간 계산"
 	isolatedTip     = "테스트 환경에서는 Windows 시작 설정과 업데이트 설치를 사용할 수 없습니다."
-	filenameTip     = "회사 파일 이름에 {author}, {yymmdd}, {yyyy-mm-dd} 같은 치환자를 쓸 수 있습니다. 예: {author}_{yymmdd}.xlsx"
 	apiKeyTip       = "키는 DPAPI로 암호화해 이 PC에만 저장하며, 로그인 중에 변경하면 서버에도 저장합니다. 빈칸으로 두면 기존 키를 유지하고, 키가 없으면 인터넷 연결 없이 오프라인 초안을 작성합니다."
 	apiKeyPrivacy   = "키가 있으면 일지 작성 시 개인 메모와 이전 일지를 선택한 공급사로 보냅니다."
 	flowTip         = "서버 방식은 로그인한 계정의 연동 설정을 사용합니다. PC 직접 호출 방식은 아래 주소와 개인 API 키를 사용하며, 키는 이 PC에 암호화해 저장하고 로그인 중이면 서버와 동기화합니다."
@@ -145,6 +146,13 @@ const (
 	leaveAskBody    = "다른 화면으로 이동하기 전에 변경 내용을 저장할까요?"
 	leaveSaveKO     = "저장 후 이동"
 	leaveDiscardKO  = "저장하지 않고 이동"
+)
+
+// Files saved by the 연동 · 파일 page stay inside the data folder.
+const (
+	// attachmentsSaved is followed by the <data>/attachments folder path.
+	attachmentsSaved = "첨부파일을 데이터 폴더에 저장했습니다."
+	managedOutside   = "관리 파일이 데이터 폴더 밖에 있어 열지 않았습니다."
 )
 
 // Settings save and unsaved-change messages.
@@ -398,12 +406,14 @@ func explainKO(err error) string {
 		return "업데이트 서명을 확인할 수 없어 설치를 중단했습니다."
 	case errors.Is(err, updater.ErrChecksum):
 		return "내려받은 업데이트 파일이 손상되어 설치를 중단했습니다."
+	case errors.Is(err, updater.ErrArchive):
+		return "업데이트 압축 파일의 구성이 올바르지 않습니다."
 	case errors.Is(err, ai.ErrRefused):
 		return "AI 서비스가 요청을 거절했습니다. 메모 내용을 확인한 뒤 다시 시도해 주세요."
 	case errors.Is(err, ai.ErrNoClient):
 		return "AI 공급사가 설정되지 않았습니다. 설정에서 API 키를 확인해 주세요."
 	case errors.Is(err, xlsx.ErrExists), errors.Is(err, fs.ErrExist):
-		return "같은 이름의 파일이 이미 있습니다. 파일 이름 규칙을 확인해 주세요."
+		return "같은 이름의 파일이 이미 있습니다. 잠시 후 다시 저장해 주세요."
 	}
 
 	var api *ai.APIError
@@ -499,13 +509,13 @@ func explainKO(err error) string {
 	case strings.Contains(low, "before hire date"):
 		return "작성일이 입사일보다 앞섭니다. 설정에서 입사일을 확인해 주세요."
 	case strings.Contains(low, "output root directory is required"):
-		return "출력 폴더를 먼저 지정해 주세요."
+		return "보고서 폴더를 찾을 수 없습니다. 프로그램 폴더를 확인해 주세요."
 	case strings.Contains(low, "company template is required"):
 		return "회사 템플릿(.xlsx) 파일을 먼저 선택해 주세요."
 	case strings.Contains(low, "personal markdown is empty"):
 		return "개인 일지 내용이 비어 있습니다."
 	case strings.Contains(low, "path pattern"):
-		return "폴더 또는 파일 이름 규칙을 확인해 주세요."
+		return "보고서 파일 이름을 만들 수 없습니다. 작성자 이름을 확인해 주세요."
 	case strings.Contains(low, "no free file name"):
 		return "같은 이름의 파일이 너무 많아 저장할 이름을 정하지 못했습니다."
 	case strings.Contains(low, "report sheet") && strings.Contains(low, "not found"), strings.Contains(low, "not found in workbook"):

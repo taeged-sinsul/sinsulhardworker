@@ -42,7 +42,10 @@ func TemplatePath(dataDir, kind, sha256Hex string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dataDir, "templates", kind+"-"+strings.ToLower(sha256Hex)+ext), nil
+	if b, err := hex.DecodeString(sha256Hex); err != nil || len(b) != sha256.Size {
+		return "", errors.New("invalid template SHA-256")
+	}
+	return filepath.Join(domain.PathsFor(dataDir).TemplatesDir(), kind+"-"+strings.ToLower(sha256Hex)+ext), nil
 }
 
 func samePath(a, b string) bool {
@@ -113,7 +116,7 @@ func PruneTemplates(dataDir, kind, keep string) error {
 	if err != nil || dataDir == "" || keep == "" {
 		return err
 	}
-	dir := filepath.Join(dataDir, "templates")
+	dir := domain.PathsFor(dataDir).TemplatesDir()
 	if !samePath(filepath.Dir(keep), dir) {
 		return nil
 	}

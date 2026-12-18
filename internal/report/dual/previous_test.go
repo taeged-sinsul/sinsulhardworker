@@ -94,18 +94,21 @@ func TestContextualCarry(t *testing.T) {
 	}
 }
 
-func TestCustomCompanyPatternPair(t *testing.T) {
+func TestFixedCompanyNamePairsWithJournal(t *testing.T) {
 	root := t.TempDir()
 	in := baseInput(t, root)
 	d, err := (&Generator{}).Generate(t.Context(), in)
 	must(t, err)
 	for i := 1; i <= 2; i++ {
-		r, err := Export(d, ExportOptions{OutputRootDir: root, CompanyPattern: "report_{yyyy}.XLSX"})
+		r, err := Export(d, ExportOptions{OutputRootDir: root})
 		must(t, err)
+		if !strings.HasPrefix(filepath.Base(r.CompanyPath), in.Author+"_"+in.Date.Format("060102")) {
+			t.Fatal("unexpected company name", r.CompanyPath)
+		}
 		pair, err := resolvePrevious(root, in.Author, in.Date.AddDate(0, 0, 1))
 		must(t, err)
 		if pair.index != i || pair.path != r.SidecarPath {
-			t.Fatalf("missing custom export %d: %+v", i, pair)
+			t.Fatalf("missing export %d: %+v", i, pair)
 		}
 	}
 }

@@ -150,3 +150,11 @@ func TestUploadManagedTemplatesUsesStableName(t *testing.T) {
 		t.Fatal("unmanaged file keeps its own name", m.lastName)
 	}
 }
+
+func TestTemplatePathRejectsInvalidDigest(t *testing.T) {
+	for _, sum := range []string{"", strings.Repeat("0", 63), strings.Repeat("g", 64), "../bad", strings.Repeat("0", 60) + "/../"} {
+		if path, err := TemplatePath(t.TempDir(), PersonalTemplate, sum); err == nil || path != "" {
+			t.Fatal(path, err)
+		}
+	}
+}

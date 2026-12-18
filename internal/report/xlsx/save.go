@@ -3,6 +3,7 @@ package xlsx
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -50,32 +51,56 @@ func StageFile(path string, data []byte) (string, error) {
 	return name, nil
 }
 
-// CommitStaged moves a staged temp file to path (or a suffixed candidate)
-// without ever replacing an existing file. A hard link gives an atomic
-// no-clobber publish; filesystems without links fall back to stat+rename.
+// PublishNew retains the stage for recovery. Hard links publish atomically.
+// FAT/exFAT cannot link, so exclusively create the destination and copy.
+// Return the copy's identity for rollback without deleting another writer's file.
+func PublishNew(stage, path string) (os.FileInfo, error) {
+	if err := os.Link(stage, path); err == nil || errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	return copyExclusive(stage, path)
+}
+
+func copyExclusive(stage, path string) (os.FileInfo, error) {
+	src, err := os.Open(stage)
+	if err != nil {
+		return nil, err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	info, err := dst.Stat()
+	if err == nil {
+		_, err = io.Copy(dst, src)
+	}
+	if err == nil {
+		err = dst.Sync()
+	}
+	if err = errors.Join(err, dst.Close()); err != nil {
+		if current, e := os.Lstat(path); e == nil && os.SameFile(info, current) {
+			err = errors.Join(err, os.Remove(path))
+		}
+		return nil, err
+	}
+	return info, nil
+}
+
+// CommitStaged publishes without ever replacing an existing file.
 func CommitStaged(tmp, path string, policy OnExists) (string, error) {
 	if policy == "" {
 		policy = OnExistsSuffix
 	}
 	for n := 1; n < 10000; n++ {
 		cand := Candidate(path, n)
-		err := os.Link(tmp, cand)
+		_, err := PublishNew(tmp, cand)
 		if err == nil {
 			os.Remove(tmp)
 			return cand, nil
 		}
-		exists := errors.Is(err, fs.ErrExist)
-		if !exists {
-			if _, serr := os.Lstat(cand); serr == nil {
-				exists = true
-			} else if errors.Is(serr, fs.ErrNotExist) {
-				if rerr := os.Rename(tmp, cand); rerr != nil {
-					return "", rerr
-				}
-				return cand, nil
-			} else {
-				return "", serr
-			}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", err
 		}
 		if policy == OnExistsFail {
 			return "", fmt.Errorf("%w: %s", ErrExists, cand)
@@ -84,7 +109,7 @@ func CommitStaged(tmp, path string, policy OnExists) (string, error) {
 	return "", fmt.Errorf("xlsx: no free file name for %s", path)
 }
 
-// WriteNew atomically writes data to path without overwriting existing files
+// WriteNew writes data to path without overwriting existing files
 // and returns the path actually written.
 func WriteNew(path string, data []byte, policy OnExists) (string, error) {
 	tmp, err := StageFile(path, data)

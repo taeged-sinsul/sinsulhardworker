@@ -190,7 +190,7 @@ func (s *Store) CreateUploadSnapshot(path string) error {
 		return err
 	}
 	defer os.Remove(temp)
-	db, err := sql.Open("sqlite", temp)
+	db, err := sql.Open("sqlite", temp+"?_pragma=temp_store(MEMORY)")
 	if err != nil {
 		return err
 	}

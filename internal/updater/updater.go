@@ -2,6 +2,7 @@
 package updater
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -16,10 +17,17 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
+
+	"sinsulhardworker/internal/domain"
 )
 
-const asset = "sinsulhardworker.exe"
+const asset = "sinsulhardworker-windows-amd64.zip"
+const executable = "sinsulhardworker.exe"
+const archiveName = "release.zip"
+const replacementName = "replacement.exe"
+const backupName = "previous.exe"
 const maxBinary = 256 << 20
 const InstallTimeout = 3 * time.Minute
 
@@ -46,14 +54,17 @@ var releaseHTTP = func() *http.Client {
 }()
 
 type Manifest struct {
-	Version string `json:"version"`
-	SHA256  string `json:"sha256"`
+	Version   string `json:"version"`
+	Asset     string `json:"asset"`
+	SHA256    string `json:"sha256"`
+	ExeSHA256 string `json:"exe_sha256"`
 }
 
 var (
 	ErrSignature = errors.New("invalid release signature")
 	ErrVersion   = errors.New("release version invalid or not newer")
-	ErrChecksum  = errors.New("invalid binary checksum")
+	ErrChecksum  = errors.New("invalid release checksum")
+	ErrArchive   = errors.New("invalid portable ZIP")
 	repository   = regexp.MustCompile(`^[a-zA-Z0-9_-]+/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$`)
 )
 
@@ -63,6 +74,7 @@ type Client struct {
 	HTTP       *http.Client
 	Progress   ProgressFunc // Optional, called synchronously on the caller's goroutine.
 	LogPath    string
+	TmpDir     string // Dedicated data/tmp/updates directory. Defaults to the portable path beside exe.
 }
 
 func (c Client) report(p Progress) {
@@ -175,8 +187,13 @@ func (c Client) check(ctx context.Context, current string) (Manifest, error) {
 	if !newer(m.Version, current) {
 		return Manifest{}, ErrVersion
 	}
-	if hash, err := hex.DecodeString(m.SHA256); err != nil || len(hash) != sha256.Size {
-		return Manifest{}, ErrChecksum
+	if m.Asset != asset {
+		return Manifest{}, ErrArchive
+	}
+	for _, value := range []string{m.SHA256, m.ExeSHA256} {
+		if hash, err := hex.DecodeString(value); err != nil || len(hash) != sha256.Size {
+			return Manifest{}, ErrChecksum
+		}
 	}
 	return m, nil
 }
@@ -188,27 +205,43 @@ func (c Client) Install(ctx context.Context, current, exe string, fs FileSystem)
 	defer cancel()
 	c.logf("install start")
 	defer func() { c.logResult("install", err) }()
-	if !filepath.IsAbs(exe) {
-		return errors.New("absolute executable path required")
+	if !filepath.IsAbs(exe) || !strings.EqualFold(filepath.Base(exe), executable) {
+		return errors.New("absolute path to sinsulhardworker.exe required")
 	}
 	m, err := c.check(ctx, current)
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(exe), ".update-*.exe")
+	root := c.TmpDir
+	if root == "" {
+		root = domain.PathsFor(filepath.Join(filepath.Dir(exe), "data")).UpdatesTmpDir()
+	}
+	if !filepath.IsAbs(root) {
+		return errors.New("absolute update directory required")
+	}
+	if err = os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(root, "shw-update-*")
 	if err != nil {
 		return err
 	}
-	temp := f.Name()
+	// Leave a live backup for the new process, including on failed rollback.
+	archive := filepath.Join(dir, archiveName)
+	temp := filepath.Join(dir, replacementName)
 	defer func() {
-		if e := os.Remove(temp); e != nil && !errors.Is(e, os.ErrNotExist) {
-			c.logf("staging cleanup failed: %v", e)
-		}
+		os.Remove(archive)
+		os.Remove(temp)
+		os.Remove(dir) // succeeds only if empty
 	}()
+	f, err := os.OpenFile(archive, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
 	h := sha256.New()
 	c.logf("download start")
 	c.report(Progress{Stage: Downloading})
-	err = c.get(ctx, asset, io.MultiWriter(f, h), maxBinary)
+	err = c.get(ctx, asset, io.MultiWriter(f, h), maxBinary+(1<<20))
 	if err == nil {
 		c.report(Progress{Stage: Verifying})
 		err = ctx.Err()
@@ -226,7 +259,10 @@ func (c Client) Install(ctx context.Context, current, exe string, fs FileSystem)
 	if !bytes.Equal(h.Sum(nil), expected) {
 		return ErrChecksum
 	}
-	c.logf("checksum verified")
+	if err = extract(ctx, archive, temp, m.ExeSHA256, maxBinary); err != nil {
+		return err
+	}
+	c.logf("ZIP and executable checksum verified")
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -240,4 +276,72 @@ func (c Client) Install(ctx context.Context, current, exe string, fs FileSystem)
 	}
 	c.logf("swap and restart")
 	return swap(fs, exe, temp)
+}
+
+// extract never uses an archive entry as a filesystem path.
+func extract(ctx context.Context, archive, temp, expected string, limit int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	z, err := zip.OpenReader(archive)
+	if z != nil {
+		defer z.Close()
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrArchive, err)
+	}
+	var binary *zip.File
+	var dataDir bool
+	for _, f := range z.File {
+		switch f.Name {
+		case executable:
+			if binary != nil || !f.Mode().IsRegular() || f.UncompressedSize64 == 0 || f.UncompressedSize64 > uint64(limit) {
+				return ErrArchive
+			}
+			binary = f
+		case "data/":
+			if dataDir || f.Mode().Type() != os.ModeDir || f.UncompressedSize64 != 0 || f.CompressedSize64 != 0 {
+				return ErrArchive
+			}
+			dataDir = true
+		default:
+			return ErrArchive
+		}
+	}
+	if binary == nil || !dataDir {
+		return ErrArchive
+	}
+	src, err := binary.Open()
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrArchive, err)
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(temp, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0700)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(cancelReader{ctx, src}, limit+1))
+	if err == nil && (n > limit || uint64(n) != binary.UncompressedSize64) {
+		err = ErrArchive
+	}
+	if err == nil && !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), expected) {
+		err = ErrChecksum
+	}
+	if err == nil {
+		err = dst.Sync()
+	}
+	return errors.Join(err, dst.Close())
+}
+
+type cancelReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r cancelReader) Read(b []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(b)
 }

@@ -22,8 +22,8 @@ var testProviders = []string{"openai", "gemini"}
 // inputs, the normalized update repository and combo box fallbacks.
 func shownForm(s domain.AppSettings) settingsForm {
 	f := savedForm(s)
-	for _, v := range []*string{&f.OutputRootDir, &f.OutputFolderPattern, &f.PersonalTemplatePath, &f.CompanyTemplatePath,
-		&f.CompanyFilenamePattern, &f.AuthorName, &f.HireDate, &f.S3Bucket, &f.PocketBaseURL, &f.PocketBaseEmail,
+	for _, v := range []*string{&f.PersonalTemplatePath, &f.CompanyTemplatePath,
+		&f.AuthorName, &f.HireDate, &f.S3Bucket, &f.PocketBaseURL, &f.PocketBaseEmail,
 		&f.FlowBaseURL, &f.FlowDefaultProject} {
 		*v = strings.TrimSpace(*v)
 	}
@@ -38,13 +38,15 @@ func shownForm(s domain.AppSettings) settingsForm {
 func TestUnsavedSettingsIgnoresNormalizedDefaults(t *testing.T) {
 	dir := t.TempDir()
 	defaults := domain.Defaults()
-	defaults.OutputRootDir = filepath.Join(dir, "out")
 	legacy := defaults
 	// Settings saved by older builds or never touched.
 	legacy.UpdateRepository, legacy.PocketBaseURL = "", ""
 	legacy.DayCountMode, legacy.CompanyTodayColDMode, legacy.AIProvider, legacy.FlowMode = "", "unknown", "", ""
 	legacy.AuthorName, legacy.S3Bucket = " 홍길동 ", "shw-archive "
+	// Output folders and name patterns are no longer settings: a legacy value
+	// never marks the form dirty.
 	legacy.OutputRootDir = filepath.Join(dir, "out") + string(filepath.Separator)
+	legacy.OutputFolderPattern, legacy.CompanyFilenamePattern = "{yyyy}", "보고_{yymmdd}.xlsx"
 	legacy.CompanyTemplatePath = filepath.Join(dir, "templates", "회사.xlsx")
 	for name, s := range map[string]domain.AppSettings{"defaults": defaults, "legacy": legacy} {
 		form := shownForm(s)
@@ -72,7 +74,6 @@ func TestUnsavedSettingsIgnoresNormalizedDefaults(t *testing.T) {
 	for name, edit := range map[string]func(*settingsForm){
 		"personal template": func(f *settingsForm) { f.PersonalTemplatePath = filepath.Join(dir, "개인.md") },
 		"company template":  func(f *settingsForm) { f.CompanyTemplatePath = filepath.Join(dir, "다른.xlsx") },
-		"filename rule":     func(f *settingsForm) { f.CompanyFilenamePattern = "보고_{yymmdd}.xlsx" },
 		"author":            func(f *settingsForm) { f.AuthorName = "김철수" },
 		"hire date":         func(f *settingsForm) { f.HireDate = "2024-03-02" },
 		"day count":         func(f *settingsForm) { f.DayCountMode = "business" },
@@ -88,7 +89,6 @@ func TestUnsavedSettingsIgnoresNormalizedDefaults(t *testing.T) {
 		"flow project":      func(f *settingsForm) { f.FlowDefaultProject = "업무" },
 		"update repository": func(f *settingsForm) { f.UpdateRepository = "owner/repo" },
 		"auto update":       func(f *settingsForm) { f.AutoCheckUpdates = !f.AutoCheckUpdates },
-		"output folder":     func(f *settingsForm) { f.OutputRootDir = filepath.Join(dir, "elsewhere") },
 		"tray":              func(f *settingsForm) { f.TrayIcon = !f.TrayIcon },
 		"startup":           func(f *settingsForm) { f.StartWithWindows = !f.StartWithWindows },
 		"close to tray":     func(f *settingsForm) { f.CloseToTray = !f.CloseToTray },
@@ -189,7 +189,7 @@ func TestImportTemplatesOrClearMissingPersonal(t *testing.T) {
 
 func TestSettingsMessagesKO(t *testing.T) {
 	for _, s := range []string{personalTemplateMissingAsk, companyTemplateMissing, settingsSaveBusy, settingsSaveUpdating, settingsUnsavedAsk, templateUnsavedHint, templateUnsavedSuffix,
-		templateCopyHint, backupTip, apiKeyTip, apiKeyPrivacy, flowTip, syncScopeTip, saveFailedChip, leaveAskTitle, leaveAskBody, leaveSaveKO, leaveDiscardKO,
+		templateCopyHint, dataHint, authorHint, attachmentsSaved, managedOutside, backupTip, apiKeyTip, apiKeyPrivacy, flowTip, syncScopeTip, saveFailedChip, leaveAskTitle, leaveAskBody, leaveSaveKO, leaveDiscardKO,
 		fmt.Sprintf(settingsDirtyKO, 3), fmt.Sprintf(savedStampKO, "09:30")} {
 		assertKorean(t, s)
 	}
@@ -201,7 +201,7 @@ func TestSettingsMessagesKO(t *testing.T) {
 		assertKorean(t, strings.ReplaceAll(s, "Windows", ""))
 	}
 	// Hints stay short enough for a card title row.
-	for _, s := range []string{templateCopyHint} {
+	for _, s := range []string{templateCopyHint, dataHint, authorHint} {
 		if n := utf8.RuneCountInString(s); n > 40 {
 			t.Errorf("hint %q has %d characters", s, n)
 		}
@@ -217,7 +217,6 @@ func TestSettingsMessagesKO(t *testing.T) {
 
 func TestDiffFieldsAndGroups(t *testing.T) {
 	saved := domain.Defaults()
-	saved.OutputRootDir = filepath.Join(t.TempDir(), "out")
 	form := shownForm(saved)
 	if got := diffFields(form, saved, testProviders); len(got) != 0 {
 		t.Fatal("untouched form has changes", got)
@@ -254,6 +253,11 @@ func TestDiffFieldsAndGroups(t *testing.T) {
 	if unsavedSettings(form, saved, testProviders) != (len(got) > 0) {
 		t.Fatal("diffFields disagrees with unsavedSettings")
 	}
+	for _, name := range []string{"OutputRootDir", "OutputFolderPattern", "CompanyFilenamePattern"} {
+		if _, ok := typ.FieldByName(name); ok {
+			t.Errorf("%s is a form field; report paths are fixed in the data folder", name)
+		}
+	}
 	// Login startup always launches into the tray, so the form has no
 	// separate choice for it and a saved value never marks the page dirty.
 	if _, ok := typ.FieldByName("StartHiddenInTray"); ok {
@@ -283,8 +287,7 @@ func TestDiffFieldsAndGroups(t *testing.T) {
 
 func TestValidateSettings(t *testing.T) {
 	valid := shownForm(domain.Defaults())
-	valid.OutputRootDir = filepath.Join(t.TempDir(), "out")
-	valid.S3Bucket, valid.CompanyFilenamePattern, valid.HireDate = "shw-archive", "{author}_{yymmdd}.xlsx", "2024-03-02"
+	valid.S3Bucket, valid.HireDate = "shw-archive", "2024-03-02"
 	if bad := validateSettings(valid); bad != nil {
 		t.Fatal(bad)
 	}
@@ -292,9 +295,6 @@ func TestValidateSettings(t *testing.T) {
 		field string
 		edit  func(*settingsForm)
 	}{
-		{"OutputRootDir", func(f *settingsForm) { f.OutputRootDir = "업무일지" }},
-		{"CompanyFilenamePattern", func(f *settingsForm) { f.CompanyFilenamePattern = "보고.xls" }},
-		{"CompanyFilenamePattern", func(f *settingsForm) { f.CompanyFilenamePattern = "a/b.xlsx" }},
 		{"AuthorName", func(f *settingsForm) { f.AuthorName = `홍\길동` }},
 		{"HireDate", func(f *settingsForm) { f.HireDate = "2024/03/02" }},
 		{"S3Bucket", func(f *settingsForm) { f.S3Bucket = "-Bad" }},
@@ -312,10 +312,15 @@ func TestValidateSettings(t *testing.T) {
 			t.Errorf("%s: incomplete report", tc.field)
 		}
 	}
-	// The first invalid value in form order wins: 일반 before 동기화.
+	// The author name has its own message, not a file name rule.
 	f := valid
-	f.OutputRootDir, f.S3Bucket = "", ""
-	if bad := validateSettings(f); bad == nil || bad.Field != "OutputRootDir" {
+	f.AuthorName = "a/b"
+	if bad := validateSettings(f); bad == nil || bad.Msg != "작성자 이름에는 / 또는 \\ 를 쓸 수 없습니다." || strings.Contains(bad.Msg, "규칙") {
+		t.Fatal("author message", bad)
+	}
+	// The first invalid value in form order wins: 템플릿 before 동기화.
+	f.S3Bucket = ""
+	if bad := validateSettings(f); bad == nil || bad.Field != "AuthorName" {
 		t.Fatal("order", bad)
 	}
 	// An empty hire date is allowed.

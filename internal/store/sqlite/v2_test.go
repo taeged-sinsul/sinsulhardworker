@@ -76,7 +76,7 @@ func TestMigrationRollback(t *testing.T) {
 	defer db.Close()
 	_, err = db.Exec(schema + "CREATE TABLE secrets(id INTEGER);")
 	check(t, err)
-	s := &Store{db}
+	s := &Store{db: db}
 	if s.migrate() == nil {
 		t.Fatal("migration unexpectedly succeeded")
 	}

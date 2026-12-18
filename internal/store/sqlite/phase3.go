@@ -24,12 +24,18 @@ func scanManaged(row scanner) (domain.ManagedFile, error) {
 	return f, err
 }
 
+func (s *Store) readManaged(row scanner) (domain.ManagedFile, error) {
+	f, err := scanManaged(row)
+	f.LocalPath = s.paths.ResolveLocal(f.LocalPath)
+	return f, err
+}
+
 func (s *Store) GetManagedFile(id int64) (domain.ManagedFile, error) {
-	return scanManaged(s.db.QueryRow(managedSelect+" AND f.id=?", id))
+	return s.readManaged(s.db.QueryRow(managedSelect+" AND f.id=?", id))
 }
 
 func (s *Store) ListManagedFiles() ([]domain.ManagedFile, error) {
-	return collect(s, managedSelect+" ORDER BY f.name,f.id", scanManaged)
+	return collect(s, managedSelect+" ORDER BY f.name,f.id", s.readManaged)
 }
 
 func (s *Store) DeleteManagedFile(id int64) error {
@@ -40,6 +46,7 @@ func (s *Store) DeleteManagedFile(id int64) error {
 // SaveManagedFile resolves the device's numeric routine ID to the portable UID.
 // A path-only change must never create an outbox operation.
 func (s *Store) SaveManagedFile(f domain.ManagedFile) (int64, error) {
+	f.LocalPath = s.storedPath(f.LocalPath)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err

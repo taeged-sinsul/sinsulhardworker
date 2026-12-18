@@ -23,7 +23,7 @@ func TestV3Migration(t *testing.T) {
  INSERT INTO settings VALUES(1,'{"OutputRootDir":"private","AuthorName":"owner"}');
  CREATE TABLE sync_versions (id INTEGER);`)
 	check(t, err)
-	s := &Store{db}
+	s := &Store{db: db}
 	if s.migrate() == nil || count(t, s, "PRAGMA user_version") != 2 || count(t, s, "SELECT count(*) FROM sync_outbox WHERE entity='daily_note'") != 1 {
 		t.Fatal("partial migration")
 	}
@@ -40,7 +40,7 @@ func TestV3Migration(t *testing.T) {
 	defer s.Close()
 	v, err := s.Settings()
 	check(t, err)
-	if device == "" || v.DeviceID != device || !v.SyncEnabled || v.OutputRootDir != "private" || v.PocketBaseURL != domain.DefaultPocketBaseURL || count(t, s, "PRAGMA user_version") != 4 {
+	if device == "" || v.DeviceID != device || !v.SyncEnabled || v.OutputRootDir != filepath.Join(filepath.Dir(path), "reports") || v.PocketBaseURL != domain.DefaultPocketBaseURL || count(t, s, "PRAGMA user_version") != 4 {
 		t.Fatal(v)
 	}
 	n, err := s.DailyNote("2026-03-02")

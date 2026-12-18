@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"sinsulhardworker/internal/domain"
 	"sinsulhardworker/internal/report/xlsx"
 )
 
@@ -20,9 +21,16 @@ const pendingFolder = ".shw-pending"
 
 var pendingMu sync.Mutex
 
+type pendingManifest struct {
+	ExportResult
+	Copied [3]bool `json:"copied"`
+}
+
 type pending struct {
 	ExportResult
 	folder string
+	copies [3]os.FileInfo
+	copied [3]bool // Durable evidence that exclusive creation completed.
 }
 
 func (p pending) manifest() string { return filepath.Join(p.folder, p.ExportID+".pending") }
@@ -66,7 +74,16 @@ func writeSynced(path string, data []byte) error {
 }
 
 func (p pending) writeManifest() error {
-	data, err := json.Marshal(p.ExportResult)
+	// Store relative names so a pending export survives moving the folder.
+	result := p.ExportResult
+	for _, v := range []*string{&result.Dir, &result.PersonalPath, &result.CompanyPath, &result.SidecarPath} {
+		rel, err := filepath.Rel(filepath.Dir(p.folder), *v)
+		if err != nil {
+			return err
+		}
+		*v = rel
+	}
+	data, err := json.Marshal(pendingManifest{result, p.copied})
 	if err != nil {
 		return err
 	}
@@ -77,21 +94,30 @@ func (p pending) writeStage(i int, data []byte) error {
 	return writeSynced(p.stage(i), data)
 }
 
-func (p pending) publish(i int) error {
+func (p *pending) publish(i int) error {
 	path := p.paths()[i]
-	if err := os.Link(p.stage(i), path); err != nil {
+	copyInfo, err := xlsx.PublishNew(p.stage(i), path)
+	p.copies[i] = copyInfo
+	if err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return xlsx.ErrExists
 		}
-		return fmt.Errorf("publish %s (requires hard link support): %w", path, err)
+		return fmt.Errorf("publish %s: %w", path, err)
 	}
-	return syncDir(filepath.Dir(path))
+	if err = syncDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	if copyInfo != nil {
+		p.copied[i] = true
+		return p.writeManifest()
+	}
+	return nil
 }
 
 func publishExport(root string, res ExportResult, data [][]byte) (err error) {
 	pendingMu.Lock()
 	defer pendingMu.Unlock()
-	p := pending{res, filepath.Join(root, pendingFolder)}
+	p := pending{ExportResult: res, folder: filepath.Join(root, pendingFolder)}
 	for _, path := range append(p.paths(), p.manifest()) {
 		if err = checkPath(root, path); err != nil {
 			return err
@@ -141,8 +167,8 @@ func checkPath(root, path string) error {
 		if err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("unexpected symlink %q", root)
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return fmt.Errorf("unexpected link or special file %q", root)
 		}
 	}
 	return nil
@@ -162,11 +188,23 @@ func loadPending(root, id string) (pending, error) {
 	if err != nil {
 		return p, err
 	}
-	if json.Unmarshal(b, &p.ExportResult) != nil || p.ExportID != id {
+	var manifest pendingManifest
+	if json.Unmarshal(b, &manifest) != nil || manifest.ExportID != id {
 		return p, fmt.Errorf("invalid manifest %s", id)
 	}
+	p.ExportResult, p.copied = manifest.ExportResult, manifest.Copied
 	if _, err = time.Parse(time.DateOnly, p.WorkDate); err != nil {
 		return p, err
+	}
+	paths := domain.PathsFor(filepath.Dir(root))
+	for _, v := range []*string{&p.Dir, &p.PersonalPath, &p.CompanyPath, &p.SidecarPath} {
+		if filepath.IsLocal(*v) && filepath.Clean(*v) == *v {
+			*v = filepath.Join(root, *v)
+		} else if filepath.IsAbs(*v) && paths.ReportsDir() == root && filepath.Clean(*v) == *v {
+			// Older manifests used absolute names. The checks below still require
+			// every rebased destination to be local to the current report root.
+			*v = paths.ResolveLocal(*v)
+		}
 	}
 	if rel, err := filepath.Rel(root, p.Dir); err != nil || !filepath.IsLocal(rel) || filepath.Clean(p.Dir) != p.Dir {
 		return p, errors.New("invalid pending export directory")
@@ -207,7 +245,7 @@ func (p pending) cleanup(rollback bool) error {
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
-			if err == nil && os.SameFile(src, dst) {
+			if err == nil && (os.SameFile(src, dst) || (os.SameFile(p.copies[i], dst) && fileMatches(path, p.hashes()[i]))) {
 				if err = os.Remove(path); err != nil {
 					return err
 				}
@@ -259,7 +297,8 @@ func (p pending) recover() (bool, error) {
 		return false, err
 	}
 	// No completion marker. Finish only if all stages survived and every
-	// published file is still our link. Otherwise roll back just our files.
+	// published file is still linked or matches a completed exclusive copy.
+	// Never delete a copy after restart based on a digest alone.
 	for i, path := range p.paths() {
 		src, err := os.Lstat(p.stage(i))
 		if errors.Is(err, os.ErrNotExist) {
@@ -272,7 +311,7 @@ func (p pending) recover() (bool, error) {
 			return false, fmt.Errorf("modified stage %s", p.stage(i))
 		}
 		dst, err := os.Lstat(path)
-		if err == nil && !os.SameFile(src, dst) {
+		if err == nil && !os.SameFile(src, dst) && !(p.copied[i] && fileMatches(path, p.hashes()[i])) {
 			return false, p.cleanup(true)
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {

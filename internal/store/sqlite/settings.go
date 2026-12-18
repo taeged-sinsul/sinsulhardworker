@@ -52,7 +52,13 @@ func settings(db reader) (domain.AppSettings, error) {
 	return v, nil
 }
 
-func (s *Store) Settings() (domain.AppSettings, error) { return settings(s.db) }
+func (s *Store) Settings() (domain.AppSettings, error) {
+	v, err := settings(s.db)
+	if err == nil && s.paths.DataDir != "" {
+		s.paths.ApplySettings(&v)
+	}
+	return v, err
+}
 
 func writeSettings(tx *sql.Tx, v domain.AppSettings) error {
 	v.AIModel = domain.ModelForProvider(v.AIProvider)
@@ -91,8 +97,18 @@ func (s *Store) UpdateSettings(update func(*domain.AppSettings)) error {
 	if err != nil {
 		return err
 	}
+	if s.paths.DataDir != "" {
+		s.paths.ApplySettings(&v)
+	}
 	before := shared(v)
 	update(&v)
+	if s.paths.DataDir != "" {
+		v.PersonalTemplatePath = s.storedPath(v.PersonalTemplatePath)
+		v.CompanyTemplatePath = s.storedPath(v.CompanyTemplatePath)
+		v.OutputRootDir = ""
+		v.OutputFolderPattern = domain.ReportFolderPattern
+		v.CompanyFilenamePattern = domain.CompanyFilenamePattern
+	}
 	if err = writeSettings(tx, v); err != nil {
 		return err
 	}

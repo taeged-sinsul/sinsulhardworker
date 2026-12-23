@@ -3,49 +3,42 @@ package ui
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/rodrigocfd/windigo/co"
 	"github.com/rodrigocfd/windigo/win"
-	"sinsulhardworker/internal/domain"
 	platform "sinsulhardworker/internal/platform/windows"
 )
 
-var tabs = []string{"오늘 / 일지", "반복 루틴", "단발성 업무", "Flow", "연동 · 파일", "이력", "설정"}
-var icons = []string{"", "", "", "\ue8bd", "", "", ""}
+var tabs = []string{"업무 일지", "반복 알림", "일회성 알림", "Flow 캘린더", "연동 · 파일", "일지 보관함", "설정"}
+var icons = []string{"\ue70f", "\uea8f", "\ue823", "\ue787", "\ue8b7", "\ue81c", "\ue713"}
 
-// extract-taste: calm Windows-native work tool.
-//
-// Feels: quiet, precise, trustworthy; white cards on a cool grey frame, one
-// blue accent, Malgun Gothic text with Segoe Fluent glyphs.
-// Rules: one primary action per view; status is a tone (dot, chip, toast),
-// never a wall of text; explanations live in ⓘ tooltips; spacing comes from
-// cardPad, rowStep and cardGap; semantic colors come in ink/fill/line triples.
-// Avoid: modal message boxes for routine feedback, multi-line captions,
-// competing primary buttons, decorative color without meaning.
-
+// Navy navigation, white editing surfaces and one primary action per page.
 // Palette.
 const (
-	white        = 0xffffff
-	sidebar      = 0xf7f8fa // window frame and footer
-	ink          = 0x0f172a // titles
-	body         = 0x1e293b // body text and inputs
-	labelInk     = 0x334155 // field labels
-	muted        = 0x64748b // captions and status
-	faint        = 0x94a3b8 // disabled text, separators in text
-	line         = 0xe5e8ee // dividers
-	cardLine     = 0xe2e6ec
-	inputLine    = 0xcbd2dc
-	blue         = 0x1d5fbf // the one accent
-	blueDark     = 0x174d9c
-	blueDisabled = 0xa9c3e2
-	pale         = 0xe9f0fb // active navigation
-	paleTint     = 0xf4f7fd // pale accent tint, e.g. today's rows
-	focusRing    = 0x8fb3ea
-	readonlyFill = 0xf8fafc
-	hoverFill    = 0xf1f3f6
-	pressFill    = 0xe5e8ee
-	navHover     = 0xeef0f4
+	white         = 0xffffff
+	sidebar       = 0x142940
+	workspaceFill = 0xeff3f8
+	navInk        = 0xc3d1e1
+	navActive     = 0x2556be
+	teal          = 0x087c72
+	ink           = 0x0f172a // titles
+	body          = 0x1e293b // body text and inputs
+	labelInk      = 0x334155 // field labels
+	muted         = 0x54677e // captions and status
+	faint         = 0x94a3b8 // disabled text, separators in text
+	line          = 0xd8e1ec // dividers
+	cardLine      = 0xcbd8e6
+	inputLine     = 0xb9c9dc
+	blue          = 0x265ed8 // the one accent
+	blueDark      = 0x174d9c
+	blueDisabled  = 0xa9c3e2
+	pale          = 0xe9f0fb // active navigation
+	paleTint      = 0xf4f7fd // pale accent tint, e.g. today's rows
+	focusRing     = 0x8fb3ea
+	readonlyFill  = 0xf8fafc
+	hoverFill     = 0xf1f3f6
+	pressFill     = 0xe5e8ee
+	navHover      = 0x203c58
 
 	// Semantic triples: ink for text and dots, fill for surfaces, line for borders.
 	okInk    = 0x15803d
@@ -118,9 +111,9 @@ type fontSpec struct {
 }
 
 var (
-	fontBrand    = fontSpec{tenths: 135, bold: true}
+	fontBrand    = fontSpec{tenths: 125, bold: true}
 	fontPage     = fontSpec{tenths: 160, bold: true}
-	fontSection  = fontSpec{tenths: 105, bold: true}
+	fontSection  = fontSpec{tenths: 112, bold: true}
 	fontCard     = fontSection
 	fontBody     = fontSpec{tenths: 95}
 	fontBodyBold = fontSpec{tenths: 95, bold: true}
@@ -402,28 +395,48 @@ func (a *app) paint(w win.HWND, draw func(canvas, int, int)) {
 }
 
 func (a *app) paintMain(c canvas, width, height int) {
-	// Sidebar.
+	c.box(sidebarW, 0, width-sidebarW, height, workspaceFill)
 	c.box(0, 0, sidebarW, height, sidebar)
-	c.box(sidebarW-1, 0, 1, height, line)
 	if a.icon != 0 {
-		size := c.px(22)
-		c.dc.DrawIconEx(win.POINT{X: c.px(22), Y: c.px(27)}, a.icon, win.SIZE{Cx: size, Cy: size}, 0, 0, co.DI_NORMAL)
+		size := c.px(25)
+		c.dc.DrawIconEx(win.POINT{X: c.px(19), Y: c.px(26)}, a.icon, win.SIZE{Cx: size, Cy: size}, 0, 0, co.DI_NORMAL)
 	}
-	c.text(52, 22, sidebarW-60, 32, fontBrand, ink, "SinsulHardWorker", 0)
+	c.text(53, 21, sidebarW-60, 34, fontBrand, white, "SinsulHardWorker", 0)
+	c.box(20, 72, sidebarW-40, 1, 0x31475e)
 	for i, label := range tabs {
 		y := navTop + i*navH
-		fg, icon := labelInk, muted
+		fg, icon, font := navInk, 0x9fb9d7, fontSpec{tenths: 105}
 		switch {
-		case a.tab == i || (i == 0 && a.tab == reviewTab):
-			fg, icon = blue, blue
-			c.box(0, y, sidebarW-1, navH, pale)
-			c.box(0, y, 3, navH, blue)
+		case a.keyMissing && i != settingsTab:
+			fg, icon = 0x8aa0b6, 0x758ca4
+			c.text(sidebarW-46, y, 24, navH, fontGlyph, icon, "\ue72e", co.DT_CENTER)
+		case a.tab == i || (a.tab == reviewTab && i == 0):
+			fg, icon, font.bold = white, white, true
+			c.round(12, y+3, sidebarW-24, navH-6, 8, navActive, navActive)
 		case a.navHot == i:
-			c.box(0, y, sidebarW-1, navH, navHover)
+			c.round(12, y+3, sidebarW-24, navH-6, 8, navHover, navHover)
 		}
-		c.text(24, y, 28, navH, fontNav, icon, icons[i], 0)
-		c.text(56, y, sidebarW-64, navH, fontBody, fg, label, 0)
+		c.text(28, y, 26, navH, fontNav, icon, icons[i], 0)
+		c.text(60, y, sidebarW-80, navH, font, fg, label, 0)
 	}
+	if a.keyMissing {
+		c.text(24, navTop+len(tabs)*navH+20, sidebarW-40, 24, fontBodyBold, 0xffda8a, "AI 키 필요", 0)
+		c.text(24, navTop+len(tabs)*navH+47, sidebarW-40, 24, fontCaption, navInk, "업무 · 알림 일시 중지", 0)
+	}
+	// Sync is persistent context. Keep it separate from temporary feedback.
+	top := height - 85
+	c.box(20, top, sidebarW-40, 1, 0x31475e)
+	dot, label := a.syncState()
+	if dot == okInk {
+		dot = 0x50debd
+	} else if dot == red {
+		dot = 0xff9898
+	} else if dot == muted || dot == blue {
+		dot = 0x93b8f2
+	}
+	c.dot(29, top+26, dot)
+	c.text(44, top+12, sidebarW-52, 28, fontBodyBold, white, label, 0)
+	c.text(24, top+42, sidebarW-36, 24, fontCaption, navInk, "v"+strings.TrimPrefix(a.version, "v"), 0)
 	// Page decorations and input frames.
 	if p := a.pages[a.tab]; p != nil {
 		for _, d := range p.art {
@@ -433,7 +446,8 @@ func (a *app) paintMain(c canvas, width, height int) {
 			r := p.locate(d.item)
 			switch d.kind {
 			case artCard:
-				c.round(r.x, r.y, r.w, r.h, 8, cardLine, white)
+				c.round(r.x, r.y+2, r.w, r.h, 10, 0xe2e9f1, 0xe2e9f1)
+				c.round(r.x, r.y, r.w, r.h, 10, cardLine, white)
 			case artLine:
 				c.box(r.x, r.y, r.w, 1, line)
 			case artNote:
@@ -516,117 +530,19 @@ func (a *app) paintMain(c canvas, width, height int) {
 	a.paintFooter(c, width, height)
 }
 
-// paintFooter draws the calm status strip: the last message on the left and
-// sync state, alarm count and version on the right.
+// The status strip is separate from the persistent sync state.
 func (a *app) paintFooter(c canvas, width, height int) {
 	top := height - footerH
-	mid := top + footerH/2
-	c.box(0, top, width, footerH, sidebar)
-	c.box(0, top, width, 1, line)
-	x := width - 16
-	put := func(s string, fg int) {
-		w := c.measure(fontMicro, s)
-		x -= w
-		c.text(x, top, w+2, footerH, fontMicro, fg, s, 0)
-	}
-	sep := func() { x -= 18; c.text(x, top, 18, footerH, fontMicro, faint, "·", co.DT_CENTER) }
-	put("v"+strings.TrimPrefix(a.version, "v"), faint)
-	sep()
-	put(fmt.Sprintf("알림 %d건", len(a.pending)), muted)
-	sep()
-	dotColor, label := a.syncState()
-	put(label, muted)
-	x -= 10
-	c.dot(x, mid, dotColor)
+	c.box(sidebarW, top, width-sidebarW, footerH, white)
+	c.box(sidebarW, top, width-sidebarW, 1, line)
 	status, t := a.status, a.statusTone
 	if status == "" {
 		status, t = "준비됨", toneNone
 	}
-	statusDot, fg := t.style().ink, muted
-	switch t {
-	case toneNone:
-		statusDot = faint
-	case toneError, toneWarn:
-		fg = t.style().ink
+	fg := t.style().ink
+	c.dot(sidebarW+23, top+footerH/2, fg)
+	c.text(sidebarW+37, top, width-sidebarW-184, footerH, fontCaption, fg, strings.ReplaceAll(status, "\n", " "), 0)
+	if len(a.pending) > 0 {
+		c.text(width-144, top, 120, footerH, fontCaption, blue, fmt.Sprintf("알림 %d건", len(a.pending)), co.DT_RIGHT)
 	}
-	c.dot(8+dotX, mid, statusDot)
-	c.text(8+dotTextX, top, max(x-54, 0), footerH, fontMicro, fg, strings.ReplaceAll(status, "\n", " "), 0)
-}
-
-// Alarm popup geometry in DIP.
-const (
-	popupW, popupH       = 380, 156
-	popupBtnX, popupBtnY = 21, 104
-	popupBtnW, popupStep = 79, 87
-	popupBtnH            = 32
-	popupPrevX           = 290
-	popupNextX           = 346
-	popupNavY, popupNavH = 10, 26
-)
-
-var popupLabels = []string{"완료", "10분", "30분", "열기"}
-
-func (a *app) popupButtons() ([]string, int, int) {
-	if a.testTitle == "" && a.popupIndex < len(a.pending) && a.pending[a.popupIndex].Kind == domain.KindSignal {
-		return []string{"완료", "10분", "30분", "열기", "무시"}, 62, 70
-	}
-	return popupLabels, popupBtnW, popupStep
-}
-func (a *app) paintAlarm(c canvas, width, height int) {
-	title, meta, accent := a.testTitle, "알림 미리보기", blue
-	at := time.Now().Format("15:04")
-	if title == "" {
-		if len(a.pending) == 0 {
-			return
-		}
-		item := a.pending[a.popupIndex]
-		title, at = item.Title, item.DueAt.Format("15:04")
-		meta = "예정 " + item.DueAt.Format("01-02 15:04")
-		if strings.TrimSpace(item.Note) != "" {
-			meta += "  ·  " + strings.ReplaceAll(item.Note, "\n", " ")
-		}
-		now := time.Now()
-		switch {
-		case a.settings.AlarmEscalateMinutes > 0 && !now.Before(item.DueAt.Add(time.Duration(a.settings.AlarmEscalateMinutes)*time.Minute)):
-			accent = red
-			meta = "기한이 지났습니다  ·  " + meta
-		case now.Before(item.DueAt):
-			accent = amber
-		}
-	}
-	c.framePx(c.rect(0, 0, width, height), 0xd1d5db)
-	c.box(0, 0, 5, height, accent)
-	c.text(21, 12, 220, 22, fontCaption, accent, "업무 알림  ·  "+at, 0)
-	if len(a.pending) > 1 && a.testTitle == "" {
-		c.text(popupPrevX+22, popupNavY, 34, popupNavH, fontCaption, muted, fmt.Sprintf("%d/%d", a.popupIndex+1, len(a.pending)), co.DT_CENTER)
-		c.round(popupPrevX, popupNavY, 22, popupNavH, 4, inputLine, white)
-		c.round(popupNextX, popupNavY, 22, popupNavH, 4, inputLine, white)
-		c.text(popupPrevX, popupNavY, 22, popupNavH, fontGlyph, body, "", co.DT_CENTER)
-		c.text(popupNextX, popupNavY, 22, popupNavH, fontGlyph, body, "", co.DT_CENTER)
-	}
-	c.text(21, 38, width-37, 28, fontPopup, ink, title, 0)
-	c.text(21, 68, width-37, 22, fontCaption, muted, meta, 0)
-	labels, popupBtnW, popupStep := a.popupButtons()
-	for i, label := range labels {
-		x := popupBtnX + i*popupStep
-		bg, border, fg := white, inputLine, body
-		if i == 0 {
-			bg, border, fg = blue, blue, white
-		}
-		c.round(x, popupBtnY, popupBtnW, popupBtnH, 5, border, bg)
-		c.text(x, popupBtnY, popupBtnW, popupBtnH, fontBody, fg, label, co.DT_CENTER)
-	}
-}
-
-// popupHit returns the action button index under a popup point, or -1.
-func (a *app) popupHit(x, y int) int {
-	popupLabels, popupBtnW, popupStep := a.popupButtons()
-	if y < popupBtnY || y >= popupBtnY+popupBtnH || x < popupBtnX {
-		return -1
-	}
-	i := (x - popupBtnX) / popupStep
-	if i >= len(popupLabels) || (x-popupBtnX)%popupStep >= popupBtnW {
-		return -1
-	}
-	return i
 }

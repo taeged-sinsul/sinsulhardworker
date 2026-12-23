@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -92,17 +93,13 @@ func generateDraft(ctx context.Context, store *sqlite.Store, paths domain.Portab
 	if err != nil {
 		return nil, step("완료 기록을 불러오지 못했습니다.", err)
 	}
+	// Use only the memo and explicit completions from earlier versions.
+	// A reminder by itself says nothing about work done or planned.
+	if strings.TrimSpace(in.RawNotes) == "" && len(history) == 0 {
+		return nil, ko("선택한 날짜의 메모가 비어 있습니다. 오늘 한 일을 먼저 적어 주세요.")
+	}
 	for _, j := range history {
 		in.Items = append(in.Items, ai.WorkItem{Title: j.Title, Status: "done", Note: j.Note, End: j.At.Format("15:04")})
-	}
-	items, err := store.Today(day)
-	if err != nil {
-		return nil, step("오늘 업무를 불러오지 못했습니다.", err)
-	}
-	for _, i := range items {
-		if !i.Completed && i.Status != domain.Skipped {
-			in.Items = append(in.Items, ai.WorkItem{Title: i.Title, Status: string(i.Status), Note: i.Note, Start: i.ReceivedAt.Format("15:04")})
-		}
 	}
 	g := dual.Generator{FallbackOffline: true}
 	client, status := buildAIClient(store, s)
@@ -118,10 +115,16 @@ func generateDraft(ctx context.Context, store *sqlite.Store, paths domain.Portab
 	return &draftResult{d, status}, nil
 }
 
-func (a *app) generate() {
-	if a.busy || !a.flush() {
+func (a *app) generate()        { a.startReport(false) }
+func (a *app) generateAndSave() { a.startReport(true) }
+
+// startReport uses the same draft, template validation and export path for
+// both actions. Quick save only pauses for a decision if data could be lost.
+func (a *app) startReport(save bool) {
+	if a.keyMissing || a.busy || !a.flush() {
 		return
 	}
+	epoch, provider := a.keyEpoch, a.settings.AIProvider
 	s, day := a.settings, a.day
 	if a.Isolated {
 		s.AIProvider = ""
@@ -130,7 +133,7 @@ func (a *app) generate() {
 		day = a.draft.Date
 	}
 	if s.CompanyTemplatePath == "" {
-		msg := ko("회사 템플릿(.xlsx) 파일을 먼저 선택해 주세요. 설정 → 템플릿에서 선택한 뒤 저장하면 됩니다.")
+		msg := ko("회사 양식을 선택해 주세요.")
 		if a.unsavedCompanyTemplate() {
 			// Picked on the settings page but never saved.
 			msg = ko(templateUnsavedHint)
@@ -142,17 +145,47 @@ func (a *app) generate() {
 		}
 		return
 	}
+	if a.review != nil && a.review.unrecorded != nil {
+		// Retry the existing files instead of creating another pair.
+		a.navigate(reviewTab)
+		if a.tab == reviewTab {
+			a.review.retryHistory()
+		}
+		return
+	}
 	if a.draft != nil && (a.review == nil || a.review.reviewStep() != 3) && !a.confirm("검토 중인 초안을 새 초안으로 바꿀까요?") {
 		return
 	}
+
+	// The memo stays editable during the two AI calls. Capture what the
+	// user clicked on and never publish a stale or different day's result.
+	origin := a.tab
+	date := day.Format(time.DateOnly)
+	before, err := a.store.DailyNote(date)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		a.warn(step("메모를 불러오지 못했습니다.", err))
+		return
+	}
+	previous := a.review
+	var revision int
+	if previous != nil {
+		revision = previous.revision
+	}
 	a.busy = true
 	a.busyChanged()
-	a.progress("일지 작성 중…")
+	if save {
+		a.progress("일지 작성 중…")
+	} else {
+		a.progress("미리보기 준비 중…")
+	}
 	a.background(func() func() {
 		d, err := generateDraft(a.ctx, a.store, domain.PathsFor(a.DataDir), s, day)
 		return func() {
 			a.busy = false
 			a.busyChanged()
+			if a.keyMissing || epoch != a.keyEpoch || provider != a.settings.AIProvider {
+				return
+			}
 			if err != nil {
 				a.warn(err)
 				return
@@ -160,17 +193,83 @@ func (a *app) generate() {
 			if !a.flush() {
 				return
 			}
+			after, err := a.store.DailyNote(date)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				a.warn(step("메모를 다시 확인하지 못했습니다.", err))
+				return
+			}
+			if (origin != reviewTab && a.day.Format(time.DateOnly) != date) ||
+				a.settings.CompanyTemplatePath != s.CompanyTemplatePath || a.settings.PersonalTemplatePath != s.PersonalTemplatePath ||
+				a.settings.PocketBaseEmail != s.PocketBaseEmail || a.settings.PocketBaseURL != s.PocketBaseURL ||
+				previous != a.review || (previous != nil && previous.revision != revision) ||
+				before.Revision != after.Revision || before.RawText != after.RawText {
+				a.caution(ko("날짜나 내용이 바뀌어 일지 생성을 중단했습니다. 메모를 확인하고 다시 시도해 주세요."))
+				return
+			}
 			a.discard(reviewTab)
 			a.review = nil
 			a.draft = d.DualDraft
-			a.message(d.status)
-			a.navigate(reviewTab)
+			// A slow provider must not steal a different tab or discard an
+			// unsaved form. Build the review in the background in that case.
+			if a.tab == origin || a.tab == reviewTab {
+				a.navigate(reviewTab)
+			} else {
+				p := &page{app: a}
+				a.pages[reviewTab] = p
+				p.reviewPage()
+				p.layout()
+				if a.tab == 0 {
+					a.pages[0].reshow()
+				}
+			}
+			if !save {
+				if a.tab == reviewTab {
+					a.message(d.status)
+				} else {
+					a.message("미리보기가 준비되었습니다. 메모 화면에서 [최근 일지 열기]를 누르세요.")
+				}
+				return
+			}
+			if msg := quickSaveHold(d.DualDraft); msg != "" {
+				if a.tab != reviewTab {
+					msg += " 메모 화면에서 [최근 일지 열기]를 누르세요."
+				}
+				a.caution(ko(msg))
+				return
+			}
+			a.review.export()
 		}
 	})
 }
 
+// These cases need a human edit or explicit consent before files can be
+// saved, especially when automatic S3 archiving is enabled.
+func quickSaveHold(d *dual.DualDraft) string {
+	if d.Blocking() || len(d.Leaks) > 0 {
+		return "회사 보고서에 개인 메모로 보이는 내용이 있습니다. 확인 후 저장해 주세요."
+	}
+	if d.NeedsDecisionReview() {
+		return "완료 여부와 누락된 업무를 확인해 주세요."
+	}
+	for key, count := range d.Counters {
+		if key != "misc" && count.Used > count.Capacity {
+			return "회사 양식의 행 수를 넘었습니다. 내용을 줄이거나 검토 후 저장해 주세요."
+		}
+	}
+	for _, rows := range [][]ai.ReportRow{d.Company.Today, d.Company.Tomorrow, d.Company.Issues} {
+		for _, row := range rows {
+			if strings.TrimSpace(row.Task) != "" {
+				return ""
+			}
+		}
+	}
+	return "회사 보고서에 업무가 없습니다. 업무 내용을 확인한 뒤 저장해 주세요."
+}
+
 type reviewForm struct {
 	*page
+	revision                                                                    int
+	personalFile, companyFile                                                   string
 	md, list, category, project, column, task, note, misc, findings, open, save *control
 	sections                                                                    []*control
 	table, row                                                                  int
@@ -185,9 +284,6 @@ type reviewForm struct {
 
 var sectionNames = []string{"오늘", "내일", "이슈", "기타"}
 var sectionKeys = []string{"today", "tomorrow", "issues", "misc"}
-
-// reviewSteps is the workflow the review page sits in.
-var reviewSteps = []string{"메모", "검토", "저장"}
 
 // reviewStep is the active step: 검토 until the report is saved and
 // recorded in history, then 저장.
@@ -206,18 +302,50 @@ func (p *page) reviewPage() {
 	p.yb = 200
 	whole := span{contentL, contentR}
 	p.with(anchorLeft, whole, func() {
-		p.heading(248, 22, 330, dayLabel(d.Date)+"  일지 검토")
-		p.stepper(590, 22, 300, reviewSteps, f.reviewStep)
+		p.dynamic(248, 22, 340, 34, fontPage, ink, 0, func() string {
+			label := "일지 미리보기"
+			if f.reviewStep() == 3 {
+				label = "일지 저장 완료"
+			} else if f.unrecorded != nil {
+				label = "이력 기록 대기"
+			} else if f.modified {
+				label = "일지 수정 중"
+			}
+			return dayLabel(d.Date) + "  " + label
+		})
+		p.pillArt(596, 27, 172, false, func() string {
+			switch {
+			case f.unrecorded != nil:
+				return "파일 저장됨 · 이력 대기"
+			case f.reviewStep() == 3:
+				return "파일 2개 저장 · " + f.savedAt.Format("15:04")
+			case d.Blocking():
+				return reviewBlocking
+			case f.modified:
+				return "변경 사항 저장 전"
+			}
+			return "초안 · 저장 전"
+		}, func() tone {
+			if f.reviewStep() == 3 {
+				return toneSuccess
+			}
+			if f.unrecorded != nil || d.Blocking() || f.modified {
+				return toneWarn
+			}
+			return toneInfo
+		})
 	})
 	p.with(anchorRight, whole, func() {
-		p.button(904, 22, 112, "다시 생성", false, p.generate)
-		f.save = p.button(1024, 22, 112, "저장", true, f.export)
+		p.ghost(776, 22, 108, "메모로 이동", func() { f.commit(); p.switchDay(d.Date); p.navigate(0) })
+		p.button(892, 22, 104, "다시 생성", false, p.generate)
+		f.save = p.button(1004, 22, 132, "두 파일 저장", true, f.export)
+		f.save.busyFn = func() bool { return p.busy }
 	})
 
 	// Personal journal.
 	p.card(248, 76, 372, 456)
-	p.title(268, 90, 240, "개인 일지 (.md)")
-	p.text(470, 90, 130, 22, "Markdown", fontCaption, muted).flags = co.DT_RIGHT
+	p.title(268, 90, 180, "개인 일지")
+
 	p.line(249, 122, 370)
 	f.md = p.notepad(258, 128, 352, 394, d.PersonalMarkdown)
 	f.md.change = func() {
@@ -227,7 +355,7 @@ func (p *page) reviewPage() {
 
 	// Company report.
 	p.card(636, 76, 500, 456)
-	p.title(656, 90, 300, "회사 보고서 (.xlsx)")
+	p.title(656, 90, 240, "회사 제출용")
 	p.toned(900, 90, 216, 22, fontCaption, co.DT_RIGHT, func() string {
 		if d.Blocking() {
 			return reviewBlocking
@@ -299,7 +427,7 @@ func (p *page) reviewPage() {
 	// Review results and the saved state.
 	p.group = 0
 	p.with(anchorFill, whole, func() {
-		f.findings = p.list(248, 546, 640, 104, []string{"구분", "검토 결과"}, 64, 0)
+		f.findings = p.list(248, 548, 528, 102, []string{"구분", "양식 및 내용 확인"}, 64, 0)
 	})
 	f.findings.empty = reviewNoFindings
 	f.findings.cellInk = func(row, col int) (int, bool) {
@@ -309,17 +437,23 @@ func (p *page) reviewPage() {
 		return severityInk(f.findingAt(row))
 	}
 	p.with(anchorRight, whole, func() {
-		p.pillArt(904, 548, 232, true, func() string {
-			if f.reviewStep() < 3 {
-				return ""
+		p.card(792, 548, 344, 102)
+		p.dynamic(810, 558, 308, 20, fontCaption, labelInk, 0, func() string {
+			if f.personalFile != "" {
+				return "개인용    " + f.personalFile
 			}
-			return fmt.Sprintf(reviewSavedPill, f.savedAt.Format("15:04"))
-		}, func() tone { return toneSuccess })
-		p.when(func() bool { return f.reviewStep() == 3 }, func() {
-			p.ghost(1024, 584, 112, reviewHistory, func() { p.navigate(historyTab) })
+			return "개인 일지"
 		})
-		p.button(904, 626, 112, "일지로 이동", false, func() { f.commit(); p.navigate(0) })
-		f.open = p.button(1024, 626, 112, "폴더 열기", false, func() { p.folder(f.folder) })
+		p.dynamic(810, 580, 308, 20, fontCaption, labelInk, 0, func() string {
+			if f.companyFile != "" {
+				return "제출용    " + f.companyFile
+			}
+			return "회사 제출용"
+		})
+		p.when(func() bool { return f.reviewStep() == 3 }, func() {
+			p.ghost(810, 606, 130, reviewHistory, func() { p.navigate(historyTab) })
+		})
+		f.open = p.button(960, 606, 158, "저장 폴더 열기", false, func() { p.folder(f.folder) })
 	})
 	f.open.EnableWindow(false)
 	f.list.change = func() {
@@ -365,6 +499,7 @@ func (f *reviewForm) commit() {
 // Keep savedAt for the re-save prompt even when the current draft has
 // diverged from the files. Retrying history only acknowledges those files.
 func (f *reviewForm) markModified() {
+	f.revision++
 	if f.savedAt.IsZero() || f.modified {
 		return
 	}
@@ -602,10 +737,15 @@ func (a *app) busyChanged() {
 	}
 }
 
-// exported shows the saved state: the stepper reaches 저장, 폴더 열기 is the
-// primary action and 저장 steps back to secondary.
+// After saving, emphasize opening the folder rather than saving a second copy.
 func (f *reviewForm) exported(r dual.ExportResult) {
 	f.folder = r.Dir
+	if r.PersonalPath != "" {
+		f.personalFile = filepath.Base(r.PersonalPath)
+	}
+	if r.CompanyPath != "" {
+		f.companyFile = filepath.Base(r.CompanyPath)
+	}
 	f.savedAt = r.GeneratedAt.Local()
 	f.open.EnableWindow(true)
 	if f.modified {
@@ -615,7 +755,7 @@ func (f *reviewForm) exported(r dual.ExportResult) {
 		f.open.setKind(ctlPrimary)
 		f.save.setKind(ctlSecondary)
 	}
-	f.save.set("저장")
+	f.save.set("새 파일로 저장")
 	if f.unrecorded != nil {
 		// History is still missing: retrying it is the next step.
 		f.open.setKind(ctlSecondary)
@@ -644,23 +784,24 @@ func (f *reviewForm) retryHistory() {
 }
 
 func (f *reviewForm) export() {
-	if f.busy {
+	if f.keyMissing || f.busy {
 		return
 	}
 	if f.unrecorded != nil {
 		f.retryHistory()
 		return
 	}
-	if !f.savedAt.IsZero() {
-		// A second save writes another set of files; ask first.
+	again := func(folder string) bool {
 		switch f.choose(question{instruction: exportAgainTitle, content: exportAgainBody, yes: exportAgainYes, no: exportAgainNo, fallback: exportAgainAsk}) {
 		case co.ID_YES:
+			return true
 		case co.ID_NO:
-			f.page.folder(f.folder)
-			return
-		default:
-			return
+			f.page.folder(folder)
 		}
+		return false
+	}
+	if !f.savedAt.IsZero() && !again(f.folder) {
+		return
 	}
 	f.commit()
 	f.render(f.row)
@@ -674,7 +815,21 @@ func (f *reviewForm) export() {
 	}
 	// Record exports an earlier run published but never recorded.
 	f.recovered(recoverExports(f.ctx, f.store, root))
-	result, err := dual.Export(d, dual.ExportOptions{OutputRootDir: root, Measurer: xlsx.GDIMeasurer{}})
+	opts := dual.ExportOptions{OutputRootDir: root, Measurer: xlsx.GDIMeasurer{}}
+	if f.savedAt.IsZero() {
+		// Also catch a previous session's files and freshly regenerated drafts.
+		opts.OnExists = xlsx.OnExistsFail
+	}
+	result, err := dual.Export(d, opts)
+	if errors.Is(err, xlsx.ErrExists) && opts.OnExists == xlsx.OnExistsFail {
+		sub, pathErr := dual.ExpandPattern(dual.DefaultFolderPattern, d.Date, d.Author)
+		if pathErr != nil || !again(filepath.Join(root, sub)) {
+			f.message("기존 파일을 유지했습니다. 새 초안은 아직 저장되지 않았습니다.")
+			return
+		}
+		opts.OnExists = xlsx.OnExistsSuffix
+		result, err = dual.Export(d, opts)
+	}
 	if err != nil {
 		f.warn(step("일지를 저장하지 못했습니다.", err))
 		return
@@ -691,7 +846,10 @@ func (f *reviewForm) export() {
 	}
 	f.exported(*result)
 	f.triggerSync()
-	f.success(exportSaved + "  ·  " + result.Dir)
+	if p := f.pages[historyTab]; f.tab == historyTab && p != nil && p.refresh != nil {
+		p.refresh()
+	}
+	f.success("일지 두 개를 저장했습니다.")
 	if err != nil {
 		f.fault(step(exportCleanupPending, err))
 	}

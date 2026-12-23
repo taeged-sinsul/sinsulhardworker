@@ -95,7 +95,7 @@ func (p *page) flowPage() {
 	p.yb = 300
 	// The header and the connection gate keep their place; the post editor
 	// of 프로젝트 stretches below its title field.
-	p.groupStretch = map[int]int{0: 640, 1: 420, 3: 420}
+	p.groupStretch = map[int]int{0: 640, 1: 516, 3: 420, 4: 540}
 
 	// Header: title, connection pill and the one refresh action.
 	p.heading(248, 22, 72, "Flow")
@@ -105,7 +105,7 @@ func (p *page) flowPage() {
 		}
 		return toneNone
 	})
-	p.when(online, func() {
+	p.when(func() bool { return v.online && p.active != 4 }, func() {
 		p.right(func() {
 			refresh := p.ghostIcon(1102, 22, 34, "\ue72c", func() {
 				if v.online && !v.linkBusy {
@@ -116,19 +116,24 @@ func (p *page) flowPage() {
 		})
 	})
 
-	// Connection gate: one clear way to fix the connection.
-	p.when(func() bool { return !v.online }, func() {
+	// The local reminder rule can be configured before connecting.
+	p.when(func() bool { return !v.online && p.active != 4 }, func() {
 		p.with(anchorFill, span{contentL, contentR}, func() {
-			p.card(492, 150, 400, 236)
+			p.card(492, 150, 400, 258)
 			p.text(492, 172, 400, 52, "\ue8bd", fontHero, faint).flags = co.DT_CENTER
 			p.text(492, 230, 400, 26, flowGateTitle, fontSection, ink).flags = co.DT_CENTER
 			p.text(512, 260, 360, 44, gate.reason, fontCaption, muted).flags = co.DT_CENTER | co.DT_WORDBREAK
 		})
 		p.with(anchorCenter, span{contentL, contentR}, func() {
 			p.button(622, 320, 140, flowOpenSettings, true, func() { p.openSettings(gate.group) })
+			p.ghost(622, 357, 140, "회의록 알림", func() { p.selectGroup(3) })
 		})
 	})
 
+	p.when(func() bool { return !v.online && p.active == 4 }, func() {
+		p.button(248, 64, 112, "연결 안내", false, func() { p.selectGroup(0) })
+		p.title(378, 70, 200, "회의록 알림")
+	})
 	var bar []*control
 	p.selectGroup = func(i int) {
 		for j, b := range bar {
@@ -139,7 +144,14 @@ func (p *page) flowPage() {
 		p.refresh()
 	}
 	p.when(online, func() {
-		bar = p.tabBar(248, 64, 888, []string{"캘린더", "채팅", "프로젝트"}, []int{84, 64, 100}, p.selectGroup)
+		// Put the calendar and its alarm rule first. The existing chat and
+		// project groups retain their IDs for programmatic navigation.
+		order := []int{0, 3, 1, 2}
+		buttons := p.tabBar(248, 64, 888, []string{"캘린더", "회의록 알림", "채팅", "프로젝트"}, []int{92, 116, 72, 100}, func(i int) { p.selectGroup(order[i]) })
+		bar = make([]*control, len(buttons))
+		for i, button := range buttons {
+			bar[order[i]] = button
+		}
 	})
 	bar[0].selected = true
 	var loaders []func(bool)
@@ -151,8 +163,15 @@ func (p *page) flowPage() {
 		p.group = 3
 		loaders = append(loaders, v.projectsPage())
 	})
+	p.group = 4
+	reminderRefresh := p.flowReminderForm()
 	p.group = 0
 	v.load = func(loud bool) {
+		if p.active == 4 {
+			v.pending = false
+			reminderRefresh()
+			return
+		}
 		if !v.online {
 			return
 		}
@@ -349,31 +368,21 @@ func flowEventKey(in flow.CreateEventRequest) string {
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
-// Calendar columns; the 캘린더 column only appears with several calendars.
-var (
-	calendarHeaders = []string{"날짜", "시간", "제목", "캘린더"}
-	calendarWidths  = []int{78, 96, 170, 0}
-)
-
-// calendarColumns returns the event list columns for a calendar count.
-func calendarColumns(calendars int) ([]string, []int) {
-	if calendars <= 1 {
-		return calendarHeaders[:3], []int{78, 96, 0}
-	}
-	return calendarHeaders, calendarWidths
-}
-
 func (v *flowView) calendar() func(bool) {
-	now := time.Now().In(flowZone)
-	month := flowMonth(now)
+	grid := &flowMonthGrid{day: flowDay(time.Now()), hot: -1, matches: func(e flow.CalendarEvent) bool {
+		return v.meetingWatch.rule.Matches(e)
+	}}
+	month := flowMonth(grid.day)
 	var calendars []flow.CalendarMeta
-	var events []flow.CalendarEvent
+	var agenda []int
+	var redrawAgenda func()
 	var current flow.CalendarEvent // the selected event, with fetched details
 	var selected string
 	creating := false
 	var cancelDetail context.CancelFunc
 	var detailRequest int
-	var list, details, combo, date, title, memo, toJournal *control
+	var gridButton, list, details, combo, date, title, memo, toJournal, alarm *control
+	var monthStatus string
 	stopDetail := func() {
 		if cancelDetail != nil {
 			cancelDetail()
@@ -383,91 +392,142 @@ func (v *flowView) calendar() func(bool) {
 	}
 	showDetail := func(e flow.CalendarEvent) {
 		current = e
-		details.set(strings.TrimSpace(e.Body))
+		bodyText := strings.TrimSpace(e.Body)
+		// Keep long titles available even when the one-line heading truncates.
+		if v.textWidth(e.Title) > 260 {
+			bodyText = strings.TrimSpace(e.Title + "\n\n" + bodyText)
+		}
+		details.set(bodyText)
 		toJournal.EnableWindow(e.EventKey != "")
+		alarm.EnableWindow(e.EventKey != "" && !e.AllDay)
+		if grid.matches(e) {
+			alarm.set("회의록 알림 편집")
+		} else {
+			alarm.set("회의록 알림 설정")
+		}
 		v.main.InvalidateRect(nil, false)
 	}
-	chooseMonth := func(t time.Time) {
-		month = flowMonth(t)
-		stopDetail()
-		selected = ""
-		events = nil
-		list.loading(true)
-		showDetail(flow.CalendarEvent{})
-		v.refresh()
+	grid.pick = func(day time.Time, key string) {
+		next := flowMonth(day)
+		changed := !month.Equal(next)
+		grid.day, month, selected = flowDay(day), next, key
+		if creating {
+			date.set(grid.day.Format(time.DateOnly))
+		}
+		if changed {
+			grid.populate(nil)
+			grid.hot = -1
+			monthStatus = listLoading
+		}
+		redrawAgenda()
+		if changed {
+			v.refresh()
+		}
 	}
 	setCreating := func(on bool) {
 		creating = on
 		if on {
-			day := now
-			switch {
-			case current.EventKey != "":
-				day = current.StartAt
-			case !month.Equal(flowMonth(time.Now())):
-				day = month
-			default:
-				day = time.Now()
-			}
-			date.set(day.In(flowZone).Format(time.DateOnly))
+			date.set(grid.day.Format(time.DateOnly))
 		}
 		v.reshow()
-		if on && v.pages[flowTab] == v.page {
+		if on && v.pages[flowTab] == v.page && v.tab == flowTab {
 			title.SetFocus()
 		}
 	}
-	v.with(anchorAuto, span{248, 718}, func() {
-		v.iconButton(248, 116, 34, "\ue76b", func() { chooseMonth(month.AddDate(0, -1, 0)) })
+	v.with(anchorAuto, span{248, 788}, func() {
+		v.card(248, 116, 540, 534)
+		v.iconButton(264, 130, 34, "\ue76b", func() { grid.pick(shiftFlowMonth(grid.day, -1), "") })
 		v.left(func() {
-			v.dynamic(290, 116, 120, 34, fontSection, ink, co.DT_CENTER, func() string { return month.Format("2006년 1월") })
+			v.dynamic(302, 130, 114, 34, fontSection, ink, co.DT_CENTER, func() string { return month.Format("2006년 1월") })
 		})
-		v.iconButton(418, 116, 34, "\ue76c", func() { chooseMonth(month.AddDate(0, 1, 0)) })
-		v.button(460, 116, 56, "오늘", false, func() { chooseMonth(time.Now().In(flowZone)) })
-		v.right(func() { v.button(604, 116, 114, "+ 새 일정", false, func() { setCreating(!creating) }) })
-		headers, widths := calendarColumns(1)
-		list = v.list(248, 164, 470, 486, headers, widths...)
-		list.empty = flowNoEvents
-		list.columnTone = []int{0, muted, 0, muted}
-		list.rowTint = func(i int) bool { return i < len(events) && eventToday(events[i], time.Now()) }
+		v.iconButton(420, 130, 34, "\ue76c", func() { grid.pick(shiftFlowMonth(grid.day, 1), "") })
+		v.button(464, 130, 60, "오늘", false, func() { grid.pick(time.Now(), "") })
+		v.right(func() { v.button(668, 130, 104, "+ 새 일정", false, func() { setCreating(!creating) }) })
+		gridButton = v.child("BUTTON", "월간 달력", co.WS(co.BS_OWNERDRAW), 0, v.newItem(rect{262, 178, 512, 420}, false, true), ctlSecondary)
+		gridButton.calendar = grid
+		v.hover(gridButton)
+		v.fail(gridButton.SetWindowSubclass(flowMonthProc, 4, nil))
+		v.dynamic(264, 610, 240, 24, fontCaption, muted, 0, func() string {
+			if monthStatus != "" {
+				return monthStatus
+			}
+			if len(grid.events) == 0 {
+				return flowNoEvents
+			}
+			return fmt.Sprintf("이달 일정 %d건  ·  한국 시간", len(grid.events))
+		})
+		v.right(func() {
+			v.text(542, 610, 64, 24, "● 일정", fontCaption, blue)
+			v.text(606, 610, 64, 24, "● 종일", fontCaption, okInk)
+			v.text(670, 610, 105, 24, "● 회의록 알림", fontCaption, warnInk)
+		})
 	})
-	v.with(anchorAuto, span{734, 1136}, func() {
-		// Detail card.
+	v.with(anchorAuto, span{804, 1136}, func() {
+		v.card(804, 116, 332, 534)
 		v.when(func() bool { return !creating }, func() {
-			v.card(734, 116, 402, 534)
-			v.dynamic(750, 132, 370, 26, fontSection, ink, 0, func() string { return cmp.Or(current.Title, "일정 상세") })
-			v.dynamic(750, 160, 370, 20, fontCaption, muted, 0, func() string {
+			v.dynamic(820, 132, 180, 28, fontSection, ink, 0, func() string {
+				return grid.day.Format("1월 2일") + " (" + markdown.KoreanWeekday(grid.day) + ")"
+			})
+			v.right(func() {
+				v.pillArt(1010, 134, 110, true, func() string {
+					if monthStatus != "" && len(agenda) == 0 {
+						return ""
+					}
+					return fmt.Sprintf("일정 %d건", len(agenda))
+				}, func() tone { return toneInfo })
+			})
+			list = v.plainList(818, 172, 304, 124, []string{"시간", "제목"}, 100, 0)
+			list.columnTone = []int{muted, 0}
+			list.cellInk = func(row, col int) (int, bool) {
+				if row >= 0 && row < len(agenda) && grid.matches(grid.events[agenda[row]]) {
+					return warnInk, true
+				}
+				return 0, false
+			}
+			v.line(805, 310, 330)
+			v.dynamic(820, 326, 300, 24, fontSection, ink, 0, func() string {
+				return cmp.Or(current.Title, "일정 상세")
+			})
+			v.dynamic(820, 352, 300, 24, fontCaption, muted, 0, func() string {
 				if current.EventKey == "" {
 					return flowPickEvent
 				}
 				return eventPeriod(current)
 			})
-			v.pairs(750, 190, 370, 72, func() [][2]string { return eventPairs(current) })
-			v.line(735, 270, 400)
-			details = v.edit(750, 280, 370, 304, "", co.ES_READONLY)
+			v.pairs(820, 386, 300, 72, func() [][2]string { return eventPairs(current) })
+			details = v.edit(820, 468, 300, 114, "", co.ES_READONLY)
 			details.bare = true
+			v.line(805, 590, 330)
 			v.right(func() {
-				toJournal = v.button(960, 600, 160, "오늘 일지에 반영", false, func() {
+				toJournal = v.button(820, 602, 142, "오늘 일지에 반영", false, func() {
 					if current.EventKey != "" {
 						v.addToJournal(current)
 					}
 				})
+				alarm = v.button(970, 602, 150, "회의록 알림 설정", true, func() {
+					if grid.matches(current) {
+						v.selectGroup(3)
+					} else if current.EventKey != "" && !current.AllDay {
+						v.openMeetingRule(current.Title)
+					}
+				})
 			})
 			toJournal.EnableWindow(false)
+			alarm.EnableWindow(false)
 		})
-		// Create form.
 		v.when(func() bool { return creating }, func() {
-			v.card(734, 116, 402, 534)
-			v.title(750, 132, 300, "새 일정")
-			v.label(750, 172, 72, "캘린더")
-			combo = v.combo(826, 172, 294, nil, -1)
-			v.label(750, 218, 72, "제목")
-			title = v.edit(826, 218, 294, fieldH, "").cue(cueEventTitle)
-			v.label(750, 264, 72, "날짜")
-			date = v.dateEdit(826, 264, 154, now.Format(time.DateOnly))
-			all := v.check(992, 267, 110, "종일", false)
-			v.label(750, 310, 72, "시작")
-			start := v.timeEdit(826, 310, 96, "09:00")
-			v.label(942, 310, 60, "종료")
-			end := v.timeEdit(1006, 310, 96, "10:00")
+			v.title(820, 132, 300, "새 일정")
+			v.label(820, 172, 68, "캘린더")
+			combo = v.combo(890, 172, 230, nil, -1)
+			v.label(820, 218, 68, "제목")
+			title = v.edit(890, 218, 230, fieldH, "").cue(cueEventTitle)
+			v.label(820, 264, 68, "날짜")
+			date = v.dateEdit(890, 264, 138, grid.day.Format(time.DateOnly))
+			all := v.check(1042, 267, 74, "종일", false)
+			v.label(820, 310, 68, "시작")
+			start := v.timeEdit(890, 310, 84, "09:00")
+			v.label(988, 310, 48, "종료")
+			end := v.timeEdit(1036, 310, 84, "10:00")
 			// A later start moves an end that would no longer follow it.
 			start.change = func() {
 				if next, ok := autoEndTime(start.text(), end.text()); ok {
@@ -475,8 +535,8 @@ func (v *flowView) calendar() func(bool) {
 				}
 			}
 			all.click = func() { start.EnableWindow(!all.checked()); end.EnableWindow(!all.checked()) }
-			v.label(750, 356, 72, "메모")
-			memo = v.edit(826, 356, 294, 200, "").cue(cueMemo)
+			v.label(820, 356, 68, "메모")
+			memo = v.edit(890, 356, 230, 220, "").cue(cueMemo)
 			v.right(func() {
 				v.ghost(920, 600, 84, "취소", func() { setCreating(false) })
 				register := v.action(1012, 600, 108, "일정 등록", true, func() {
@@ -498,7 +558,12 @@ func (v *flowView) calendar() func(bool) {
 							title.set("")
 							memo.set("")
 						}
-						month = flowMonth(in.StartAt)
+						selected = ""
+						grid.day = flowDay(in.StartAt)
+						month = flowMonth(grid.day)
+						grid.populate(nil)
+						monthStatus = listLoading
+						redrawAgenda()
 						if creating {
 							setCreating(false)
 						}
@@ -511,12 +576,13 @@ func (v *flowView) calendar() func(bool) {
 	})
 	list.change = func() {
 		stopDetail()
-		i := list.selectedRow()
-		if i < 0 || i >= len(events) {
+		row := list.selectedRow()
+		if row < 0 || row >= len(agenda) {
 			showDetail(flow.CalendarEvent{})
 			return
 		}
-		e := events[i]
+		i := agenda[row]
+		e := grid.events[i]
 		selected = e.EventKey
 		showDetail(e)
 		// Direct calendar listings can omit attendance, location and body.
@@ -530,7 +596,7 @@ func (v *flowView) calendar() func(bool) {
 			defer cancel()
 			d, err := v.detail(ctx, e.EventSrno, e.StartRaw, e.EndRaw)
 			return func() {
-				if v.pages[flowTab] != v.page || request != detailRequest || i >= len(events) || events[i].EventKey != e.EventKey {
+				if v.pages[flowTab] != v.page || request != detailRequest || i >= len(grid.events) || grid.events[i].EventKey != e.EventKey {
 					return
 				}
 				if err != nil {
@@ -544,16 +610,33 @@ func (v *flowView) calendar() func(bool) {
 				if len(d.Attendees) > 0 {
 					e.Attendees = d.Attendees
 				}
-				events[i] = e
+				grid.events[i] = e
 				showDetail(e)
 			}
 		})
+	}
+	redrawAgenda = func() {
+		agenda = grid.byDay[grid.day.Day()]
+		index := 0
+		var rows [][]string
+		for i, idx := range agenda {
+			e := grid.events[idx]
+			if selected == e.EventKey {
+				index = i
+			}
+			rows = append(rows, []string{eventTime(e), e.Title})
+		}
+		list.empty = cmp.Or(monthStatus, "이날은 등록된 일정이 없습니다.")
+		list.rows(rows, index)
+		list.change()
+		gridButton.set("월간 달력 " + grid.day.Format("2006년 1월 2일"))
 	}
 	return func(loud bool) {
 		from := month
 		var meta []flow.CalendarMeta
 		var rows []flow.CalendarEvent
-		list.loading(len(events) == 0)
+		monthStatus = listLoading
+		list.loading(len(agenda) == 0)
 		progress, done := loudness(loud)
 		v.run(progress, func(ctx context.Context) (string, error) {
 			var err error
@@ -571,7 +654,7 @@ func (v *flowView) calendar() func(bool) {
 			if i := combo.index(); i >= 0 && i < len(calendars) {
 				chosen = calendars[i].CalendarSrno
 			}
-			calendars, events = meta, rows
+			calendars = meta
 			names := map[string]string{}
 			var options []string
 			index := 0
@@ -584,24 +667,17 @@ func (v *flowView) calendar() func(bool) {
 				}
 			}
 			combo.options(options, index)
-			headers, widths := calendarColumns(len(calendars))
-			v.relist(list, headers, widths)
-			var cells [][]string
-			index = 0
-			for i, e := range events {
-				if e.EventKey == selected {
-					index = i
-				}
-				name := cmp.Or(e.CalendarName, names[e.CalendarSrno], e.CalendarSrno)
-				events[i].CalendarName = name
-				cells = append(cells, []string{flowDateLabel(e.StartAt), eventTime(e), e.Title, name}[:len(headers)])
+			for i, e := range rows {
+				rows[i].CalendarName = cmp.Or(e.CalendarName, names[e.CalendarSrno], e.CalendarSrno)
 			}
-			list.empty = flowNoEvents
-			list.rows(cells, index)
-			list.change()
+			grid.populate(rows)
+			monthStatus = ""
+			redrawAgenda()
 		}, func(err error) {
 			if month.Equal(from) {
+				monthStatus = "일정을 불러오지 못했습니다."
 				list.failed(err)
+				v.main.InvalidateRect(nil, false)
 			}
 		})
 	}

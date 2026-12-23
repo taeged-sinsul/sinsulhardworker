@@ -67,9 +67,17 @@ func (a *app) drawButton(d *win.DRAWITEMSTRUCT) {
 	}
 	cv := canvas{dc: d.Hdc, dpi: a.mainDPI(), app: a}
 	r := d.RcItem
+	if c.calendar != nil {
+		c.calendar.paint(cv, r, d.ItemState)
+		return
+	}
 	pressed := d.ItemState&co.ODS_SELECTED != 0
 	disabled := d.ItemState&co.ODS_DISABLED != 0
-	cv.fillPx(r, white)
+	background := white
+	if c.y < 70 {
+		background = workspaceFill
+	}
+	cv.fillPx(r, background)
 	text := c.text()
 	font := fontBody
 	if c.icon {
@@ -84,6 +92,7 @@ func (a *app) drawButton(d *win.DRAWITEMSTRUCT) {
 		}
 		if c.selected {
 			fg, font = blue, fontBodyBold
+			cv.roundPx(r, cv.px(6), pale, pale)
 			cv.fillPx(win.RECT{Left: r.Left, Top: r.Bottom - cv.pxf(25), Right: r.Right, Bottom: r.Bottom}, blue)
 		}
 		inner := r
@@ -127,6 +136,7 @@ func (a *app) drawButton(d *win.DRAWITEMSTRUCT) {
 		}
 		cv.textPx(r, font, fg, text, co.DT_CENTER)
 	case ctlPrimary:
+		font = fontBodyBold
 		bg := blue
 		if pressed || c.hot {
 			bg = blueDark

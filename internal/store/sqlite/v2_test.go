@@ -136,11 +136,11 @@ func TestProviderModelSettings(t *testing.T) {
 	if v.AIProvider != "openai" || v.AIModel != "gpt-6.1-terra" {
 		t.Fatal("incorrect AI defaults")
 	}
-	_, err = s.db.Exec(`INSERT INTO settings(id,data) VALUES(1,'{"AIProvider":"gemini","AIModel":"old-model"}')`)
+	_, err = s.db.Exec(`INSERT INTO settings(id,data) VALUES(1,'{"AIProvider":"gemini","AIModel":"gemini-4-hydrogen"}')`)
 	check(t, err)
 	v, err = s.Settings()
 	check(t, err)
-	if v.AIProvider != "gemini" || v.AIModel != "gemini-4-hydrogen" {
+	if v.AIProvider != "gemini" || v.AIModel != "gemini-helium" {
 		t.Fatal("legacy model not resolved")
 	}
 	v.AIProvider = "openai"

@@ -99,6 +99,7 @@ type DualDraft struct {
 	hasPrivacy bool
 	context    ai.WorkContext
 	baseWarn   []Warning // warnings that Recheck does not recompute
+	decision   *decisionSnapshot
 }
 
 // Counter returns "used/capacity" for a table, e.g. "3/8".
@@ -228,14 +229,7 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 	if sc != nil {
 		for _, row := range sc.Report.Tomorrow {
 			fields := (ai.CompanyReport{Tomorrow: []ai.ReportRow{row}}).Fields()
-			safe := len(split.DetectLeaks(fields)) == 0 && len(previous.DetectLeaks(fields)) == 0
-			for _, field := range fields {
-				if ai.SanitizePreviousJournal(field, cfg) != strings.TrimSpace(strings.ReplaceAll(field, "\r\n", "\n")) {
-					safe = false
-					break
-				}
-			}
-			if safe {
+			if len(split.DetectLeaks(fields)) == 0 && safeCompanyFields(fields, cfg, previous) {
 				d.CarryCandidates = append(d.CarryCandidates, row)
 			}
 		}
@@ -340,9 +334,15 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 	case cErr != nil:
 		return nil, fmt.Errorf("dual: company draft: %w", cErr)
 	}
+	if d.CompanySource == "offline" {
+		appendMemoRows(company, companyIn)
+	}
 	d.Company = *company
 
 	g.Recheck(d)
+	if err := g.checkCompanyDecision(ctx, d, cfg, previous); err != nil {
+		return nil, err
+	}
 	return d, nil
 }
 
@@ -376,13 +376,11 @@ func offlineJournalData(in Input, d *DualDraft) markdown.JournalData {
 			jd.Pending = append(jd.Pending, ci)
 		}
 	}
+	appendJournalMemo(&jd, in, done)
 	for _, c := range d.CarryOver {
 		if !done[normalize(c.Text)] {
 			jd.Tomorrow = append(jd.Tomorrow, markdown.ChecklistItem{Text: c.Text, Children: c.Children})
 		}
-	}
-	if s := strings.TrimSpace(in.RawNotes); s != "" {
-		jd.Issues = strings.Split(s, "\n")
 	}
 	return jd
 }
@@ -483,6 +481,7 @@ func (g *Generator) Recheck(d *DualDraft) {
 		}
 	}
 	d.Warnings = append(append([]Warning(nil), d.baseWarn...), w...)
+	d.addDecisionWarnings()
 }
 
 func matchEnum(v string, enum []string) (string, bool) {

@@ -12,6 +12,7 @@ import (
 	"github.com/rodrigocfd/windigo/co"
 	"github.com/rodrigocfd/windigo/win"
 	"golang.org/x/sys/windows"
+	platform "sinsulhardworker/internal/platform/windows"
 )
 
 // Leaving the settings tab with unsaved edits asks to save, discard or stay,
@@ -20,6 +21,7 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	store, settings, dir := setupReport(t)
+	check(t, (platform.Credentials{Store: store}).Save(platform.OpenAIKey, []byte("test-openai")))
 	// Blank values that the form shows as normalized defaults.
 	settings.UpdateRepository, settings.PocketBaseURL = "", ""
 	check(t, store.SaveSettings(settings))
@@ -225,7 +227,7 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 	}
 	edit(1).set("")
 	a.generate()
-	if !strings.HasPrefix(a.status, "회사 템플릿(.xlsx) 파일을 먼저 선택해 주세요.") {
+	if !strings.HasPrefix(a.status, "회사 양식을 선택해 주세요.") {
 		t.Fatal("missing template message", a.status)
 	}
 	a.settings.CompanyTemplatePath = managedCompany
@@ -297,27 +299,32 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 		t.Fatal("invalid mark kept after an edit")
 	}
 
-	// A value on another sub-tab is shown there: an invalid S3 bucket opens 동기화.
+	// Invalid direct Flow addresses focus the input on the other sub-tab.
 	p := page()
-	p.selectGroup(groupSync - 1)
-	var bucket *control
-	for i, c := 0, 0; i < len(p.controls); i++ {
-		if ctl := p.controls[i]; p.visible(ctl.group) && ctl.kind == ctlEdit {
-			if c == 3 { // server, email, password, bucket
-				bucket = ctl
-				break
-			}
-			c++
+	p.selectGroup(groupLinks - 1)
+	var mode, address *control
+	for _, c := range p.controls {
+		if c.group != groupLinks {
+			continue
+		}
+		if c.kind == ctlCombo {
+			mode = c
+		} else if c.kind == ctlEdit && c.secret == nil {
+			address = c
 		}
 	}
-	oldBucket := bucket.value()
-	bucket.set("Bad!")
+	oldMode, oldURL := mode.index(), address.value()
+	mode.choose(1)
+	mode.change()
+	address.set("bogus")
 	p.selectGroup(groupTemplate - 1)
 	click("저장")
-	if p.active != groupSync || !bucket.invalid || !strings.HasPrefix(a.status, "S3 버킷 이름은") {
+	if p.active != groupLinks || !address.invalid || !strings.HasPrefix(a.status, flowURLInvalid) {
 		t.Fatal("invalid field on another tab", p.active, a.status)
 	}
-	bucket.set(oldBucket)
+	address.set(oldURL)
+	mode.choose(oldMode)
+	mode.change()
 	p.selectGroup(groupTemplate - 1)
 	edit(2).set("세 번째")
 	edited(edit(2))
@@ -380,6 +387,74 @@ func TestSettingsUnsavedPromptAndMissingTemplates(t *testing.T) {
 	for _, c := range page().controls {
 		if page().shown(c.item) && c.text() == clearLabel && enabled(c.HWND) {
 			t.Fatal("clear button still enabled")
+		}
+	}
+}
+
+func TestCompactPreferences(t *testing.T) {
+	store, settings, dir := setupReport(t)
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("GEMINI_API_KEY", "")
+	settings.SyncEnabled, settings.S3Bucket = false, "legacy.private"
+	settings.DayCountMode, settings.CompanyTodayColDMode = "business", "status"
+	settings.FlowDefaultProject, settings.UpdateRepository = "default", "owner/fork"
+	check(t, store.SaveSettings(settings))
+	a := headlessApp(t, store, settings, dir, true)
+	a.navigateGroup(settingsTab, groupAI)
+	p := a.pages[settingsTab]
+	var keys []*control
+	for _, c := range p.controls {
+		if c.kind == ctlCombo && c.group != groupAI && c.group != groupLinks {
+			t.Fatal("unexpected technical selector", c.group)
+		}
+		if p.shown(c.item) && c.kind == ctlEdit {
+			if c.secret == nil {
+				t.Fatal("unexpected editable model field")
+			}
+			keys = append(keys, c)
+		}
+	}
+	if len(keys) != 2 {
+		t.Fatal("AI keys", len(keys))
+	}
+	keys[1].set("test-gemini")
+	p.onEdit(keys[1])
+	if p.form().AIProvider != "gemini" {
+		t.Fatal("first key did not select its service")
+	}
+	keys[0].set("test-openai")
+	p.onEdit(keys[0])
+	if p.form().AIProvider != "gemini" || !p.saveForm() {
+		t.Fatal("second key changed the selected service or failed to save", a.status)
+	}
+	saved, err := store.Settings()
+	check(t, err)
+	if saved.AIProvider != "gemini" || saved.AIModel != "gemini-helium" ||
+		saved.SyncEnabled || saved.S3Bucket != settings.S3Bucket || saved.FlowDefaultProject != settings.FlowDefaultProject ||
+		saved.DayCountMode != settings.DayCountMode || saved.CompanyTodayColDMode != settings.CompanyTodayColDMode ||
+		saved.UpdateRepository != settings.UpdateRepository {
+		t.Fatal("saving credentials changed unrelated preferences")
+	}
+	p = a.pages[settingsTab]
+	p.selectGroup(groupSync - 1)
+	for _, logged := range []bool{false, true, false} {
+		a.syncStatus.LoggedIn = logged
+		p.refresh()
+		checkControlBounds(t, p)
+		edits, checks := 0, 0
+		for _, c := range p.controls {
+			if !p.shown(c.item) {
+				continue
+			}
+			switch c.kind {
+			case ctlEdit:
+				edits++
+			case ctlCheck:
+				checks++
+			}
+		}
+		if (logged && (edits != 0 || checks != 1)) || (!logged && (edits != 3 || checks != 0)) {
+			t.Fatal("unexpected account controls", logged, edits, checks)
 		}
 	}
 }

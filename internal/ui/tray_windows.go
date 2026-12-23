@@ -62,7 +62,7 @@ type iconData struct {
 func (a *app) tray(op uintptr) error {
 	data := iconData{Window: a.main, ID: 1, Flags: 1 | 2 | 4, Message: trayMessage, Icon: a.icon}
 	data.Size = uint32(unsafe.Sizeof(data))
-	if a.overdue {
+	if len(a.pending) > 0 {
 		data.Icon = a.badge
 	}
 	tip, _ := windows.UTF16FromString(fmt.Sprintf("SinsulHardWorker · 알림 %d", len(a.pending)))

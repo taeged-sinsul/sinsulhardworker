@@ -130,15 +130,15 @@ const (
 // Settings page explanations shown in ⓘ tooltips, and short status texts.
 const (
 	startupLabel    = "Windows 시작 시 트레이로 자동 실행"
-	startupTip      = "켜면 Windows에 로그인할 때 창 없이 트레이에서 시작합니다. 트레이 아이콘을 눌러 창을 엽니다."
+	startupTip      = "Windows 로그인 시 트레이에서 시작합니다."
 	backupTip       = "데이터 폴더에 매일 로컬 백업을 만들고 최근 7개를 보관합니다."
 	dataHint        = "일지·템플릿·백업을 모두 이 폴더에 보관"
 	authorHint      = "보고서에 들어갈 작성자와 기간 계산"
 	isolatedTip     = "테스트 환경에서는 Windows 시작 설정과 업데이트 설치를 사용할 수 없습니다."
-	apiKeyTip       = "키는 DPAPI로 암호화해 이 PC에만 저장하며, 로그인 중에 변경하면 서버에도 저장합니다. 빈칸으로 두면 기존 키를 유지하고, 키가 없으면 인터넷 연결 없이 오프라인 초안을 작성합니다."
-	apiKeyPrivacy   = "키가 있으면 일지 작성 시 개인 메모와 이전 일지를 선택한 공급사로 보냅니다."
-	flowTip         = "서버 방식은 로그인한 계정의 연동 설정을 사용합니다. PC 직접 호출 방식은 아래 주소와 개인 API 키를 사용하며, 키는 이 PC에 암호화해 저장하고 로그인 중이면 서버와 동기화합니다."
-	syncScopeTip    = "자동 동기화를 켜면 업무 기록과 설정을 백그라운드에서 주고받습니다. DB 백업은 [DB 백업 업로드]로 직접 올립니다. 설정에서 바꾼 템플릿은 자동 동기화가 꺼져 있어도 로그인 중이면 저장할 때 서버에 업로드합니다."
+	apiKeyTip       = "선택한 AI의 키가 있어야 업무와 알림이 켜집니다. 빈칸은 기존 키를 유지합니다."
+	apiKeyPrivacy   = "키는 이 PC에 암호화해 저장하고 로그인 시 동기화합니다. 일지 작성 시 메모와 이전 일지를 선택한 AI에 보냅니다."
+	flowTip         = "서버 연결은 로그인한 계정을 사용합니다. 직접 연결 시 주소와 키를 입력하세요."
+	syncScopeTip    = "로그인하면 업무와 설정을 동기화합니다. 데이터베이스 백업은 직접 올립니다."
 	settingsDirtyKO = "저장하지 않은 변경 %d개"
 	saveFailedChip  = "저장하지 못했습니다"
 	savedStampKO    = "%s 저장됨"
@@ -171,10 +171,10 @@ const (
 	cueMisc          = "기타 사항을 입력해 주세요"
 	cueNoMemo        = "메모 없음"
 
-	workTitleMissing     = "업무 제목을 입력해 주세요."
+	workTitleMissing     = "알림 제목을 입력해 주세요."
 	workDateInvalid      = "기한은 YYYY-MM-DD 형식으로 입력해 주세요. 예: 2026-03-02"
-	workTimeInvalid      = "알람 시간은 HH:MM 형식으로 입력해 주세요. 예: 09:30"
-	routineNameMissing   = "루틴 이름을 입력해 주세요."
+	workTimeInvalid      = "알림 시간은 HH:MM 형식으로 입력해 주세요. 예: 09:30"
+	routineNameMissing   = "반복 알림 이름을 입력해 주세요."
 	routineTimeInvalid   = "알림 시간은 HH:MM 형식으로 입력해 주세요. 예: 09:00"
 	routinePreInvalid    = "사전 알림은 0~1439 사이의 분 단위 숫자로 입력해 주세요."
 	routineNoWeekday     = "요일을 하나 이상 선택해 주세요."
@@ -251,13 +251,13 @@ const (
 // Journal, review and history text.
 const (
 	memoToday        = "오늘의 메모"
-	memoSaving       = "저장 중…"
-	memoSaved        = "✓ 저장됨"
+	memoSaving       = "메모 저장 중…"
+	memoSaved        = "메모 자동 저장됨"
 	memoSaveFailed   = "저장 실패"
 	draftResume      = "검토 중인 초안 · 이어서 편집"
-	workAdded        = "단발성 업무를 추가했습니다."
-	routineSaved     = "루틴을 저장했습니다."
-	routineDeleted   = "루틴을 삭제했습니다."
+	workAdded        = "일회성 알림을 추가했습니다."
+	routineSaved     = "반복 알림을 저장했습니다."
+	routineDeleted   = "반복 알림을 삭제했습니다."
 	reviewBlocking   = "저장 전 확인 필요"
 	reviewRowsHint   = "행 수 = 사용 / 템플릿 칸"
 	reviewNoFindings = "확인할 항목이 없습니다."
@@ -370,9 +370,9 @@ func explainKO(err error) string {
 		case pb.Status == 409 && strings.Contains(pb.Path, "/s3/"):
 			return "같은 키에 등록되지 않은 파일이 있습니다. 다른 S3 키를 사용해 주세요."
 		case pb.Status == 409 && strings.Contains(pb.Path, "/watchers/"):
-			return "이미 워처가 실행 중입니다. 잠시 후 다시 시도해 주세요."
+			return "이미 게시판을 확인 중입니다. 잠시 후 다시 시도해 주세요."
 		case pb.Status == 409 && strings.Contains(pb.Path, "/signals/"):
-			return "이미 처리된 시그널의 상태를 바꿀 수 없습니다. 목록을 새로고침해 주세요."
+			return "이미 처리된 알림의 상태를 바꿀 수 없습니다. 목록을 새로고침해 주세요."
 		case pb.Status == 413 && strings.Contains(pb.Path, "/s3/"):
 			return tooLarge
 		case pb.Status == 400 && strings.Contains(pb.Path, "/s3/"):
@@ -412,16 +412,16 @@ func explainKO(err error) string {
 		return badKey
 	case strings.Contains(low, "invalid bucket name"):
 		return "S3 버킷 이름을 확인해 주세요."
-	case containsAny(low, "s3 upload receipt", "s3 checksum", "managed file sha-256"):
+	case containsAny(low, "s3 upload receipt", "s3 checksum", "archive checksum", "managed file sha-256"):
 		return "파일 검증에 실패했습니다. 원본을 확인한 뒤 다시 전송해 주세요."
 	case strings.Contains(low, "managed file revision"):
 		return "파일 정보가 변경되었습니다. 목록에서 다시 선택해 주세요."
 	case strings.Contains(low, "missing managed file path"):
 		return "업로드할 로컬 파일을 선택해 주세요."
 	case strings.Contains(low, "watcher run"):
-		return "일부 워처를 실행하지 못했습니다. 활동 로그를 확인해 주세요."
+		return "일부 게시판을 확인하지 못했습니다. 활동 로그를 확인해 주세요."
 	case containsAny(low, "invalid signal", "invalid ack"):
-		return "시그널 정보를 확인할 수 없습니다. 목록을 새로고침해 주세요."
+		return "알림 정보를 확인할 수 없습니다. 목록을 새로고침해 주세요."
 	case containsAny(low, "flow http 503", "flow http 412", "flow requires", "missing flow api", "missing flow credentials"):
 		return flowSetup
 	case containsAny(low, "flow http 401", "flow_auth_failed", "unauthorized_error"):
@@ -717,6 +717,8 @@ func warningTextKO(w dual.Warning) string {
 	}
 	var text string
 	switch w.Code {
+	case "decision_completion", "decision_missing", "decision_unavailable":
+		return w.Message
 	case "privacy_leak":
 		text = fmt.Sprintf("개인 메모로 보이는 표현 ‘%s’이(가) 회사 보고서에 있습니다.", nth(q, 0))
 	case "enum_normalized":

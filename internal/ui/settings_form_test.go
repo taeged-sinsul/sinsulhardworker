@@ -19,17 +19,14 @@ import (
 var testProviders = []string{"openai", "gemini"}
 
 // shownForm is what a freshly built settings page shows for s: trimmed
-// inputs, the normalized update repository and combo box fallbacks.
+// inputs and combo box fallbacks.
 func shownForm(s domain.AppSettings) settingsForm {
 	f := savedForm(s)
 	for _, v := range []*string{&f.PersonalTemplatePath, &f.CompanyTemplatePath,
-		&f.AuthorName, &f.HireDate, &f.S3Bucket, &f.PocketBaseURL, &f.PocketBaseEmail,
-		&f.FlowBaseURL, &f.FlowDefaultProject} {
+		&f.AuthorName, &f.HireDate, &f.PocketBaseURL, &f.PocketBaseEmail,
+		&f.FlowBaseURL} {
 		*v = strings.TrimSpace(*v)
 	}
-	f.UpdateRepository = domain.NormalizeUpdateRepository(s.UpdateRepository)
-	f.DayCountMode = choice(s.DayCountMode, dayCountModes)
-	f.CompanyTodayColDMode = choice(s.CompanyTodayColDMode, columnDModes)
 	f.FlowMode = choice(s.FlowMode, flowModes)
 	f.AIProvider = choice(s.AIProvider, testProviders)
 	return f
@@ -53,14 +50,14 @@ func TestUnsavedSettingsIgnoresNormalizedDefaults(t *testing.T) {
 		if unsavedSettings(form, s, testProviders) {
 			t.Errorf("%s: untouched form reported as unsaved: %+v", name, form)
 		}
-		// The repository and server cue text stand for the defaults.
-		form.UpdateRepository, form.PocketBaseURL = " ", ""
+		// The server cue text stands for the default.
+		form.PocketBaseURL = ""
 		if unsavedSettings(form, s, testProviders) {
-			t.Errorf("%s: blank repository or server reported as unsaved", name)
+			t.Errorf("%s: blank server reported as unsaved", name)
 		}
-		form.UpdateRepository, form.PocketBaseURL = domain.DefaultUpdateRepository, domain.DefaultPocketBaseURL+"/"
+		form.PocketBaseURL = domain.DefaultPocketBaseURL + "/"
 		if unsavedSettings(form, s, testProviders) {
-			t.Errorf("%s: default repository or server reported as unsaved", name)
+			t.Errorf("%s: default server reported as unsaved", name)
 		}
 	}
 	if runtime.GOOS == "windows" {
@@ -76,18 +73,13 @@ func TestUnsavedSettingsIgnoresNormalizedDefaults(t *testing.T) {
 		"company template":  func(f *settingsForm) { f.CompanyTemplatePath = filepath.Join(dir, "다른.xlsx") },
 		"author":            func(f *settingsForm) { f.AuthorName = "김철수" },
 		"hire date":         func(f *settingsForm) { f.HireDate = "2024-03-02" },
-		"day count":         func(f *settingsForm) { f.DayCountMode = "business" },
-		"column d":          func(f *settingsForm) { f.CompanyTodayColDMode = columnDModes[1] },
 		"ai provider":       func(f *settingsForm) { f.AIProvider = "gemini" },
 		"api key":           func(f *settingsForm) { f.SecretEdits = true },
-		"sync":              func(f *settingsForm) { f.SyncEnabled = !f.SyncEnabled },
-		"bucket":            func(f *settingsForm) { f.S3Bucket = "other-bucket" },
+		"archive":           func(f *settingsForm) { f.AutoUploadS3 = !f.AutoUploadS3 },
 		"server":            func(f *settingsForm) { f.PocketBaseURL = "pb.example" },
 		"email":             func(f *settingsForm) { f.PocketBaseEmail = "user@example.test" },
 		"flow mode":         func(f *settingsForm) { f.FlowMode = domain.FlowDisabled },
 		"flow url":          func(f *settingsForm) { f.FlowBaseURL = "https://flow.example" },
-		"flow project":      func(f *settingsForm) { f.FlowDefaultProject = "업무" },
-		"update repository": func(f *settingsForm) { f.UpdateRepository = "owner/repo" },
 		"auto update":       func(f *settingsForm) { f.AutoCheckUpdates = !f.AutoCheckUpdates },
 		"startup":           func(f *settingsForm) { f.StartWithWindows = !f.StartWithWindows },
 		"close to tray":     func(f *settingsForm) { f.CloseToTray = !f.CloseToTray },
@@ -222,15 +214,15 @@ func TestDiffFieldsAndGroups(t *testing.T) {
 	}
 	// Whitespace and normalized defaults are not changes.
 	form.AuthorName = " " + saved.AuthorName + " "
-	form.UpdateRepository = ""
+	form.PocketBaseURL = ""
 	if got := diffFields(form, saved, testProviders); len(got) != 0 {
 		t.Fatal("normalized values reported", got)
 	}
 	form.AuthorName, form.HireDate = "김철수", "2024-03-02"
-	form.FlowMode, form.S3Bucket = domain.FlowDisabled, "other-bucket"
+	form.FlowMode, form.AutoUploadS3 = domain.FlowDisabled, !saved.AutoUploadS3
 	form.SecretEdits = true
 	got := diffFields(form, saved, testProviders)
-	want := []string{"AuthorName", "HireDate", "S3Bucket", "FlowMode", "SecretEdits"}
+	want := []string{"AuthorName", "HireDate", "AutoUploadS3", "FlowMode", "SecretEdits"}
 	if !slices.Equal(got, want) {
 		t.Fatal(got)
 	}
@@ -286,7 +278,7 @@ func TestDiffFieldsAndGroups(t *testing.T) {
 
 func TestValidateSettings(t *testing.T) {
 	valid := shownForm(domain.Defaults())
-	valid.S3Bucket, valid.HireDate = "shw-archive", "2024-03-02"
+	valid.HireDate = "2024-03-02"
 	if bad := validateSettings(valid); bad != nil {
 		t.Fatal(bad)
 	}
@@ -298,8 +290,6 @@ func TestValidateSettings(t *testing.T) {
 		{"HireDate", func(f *settingsForm) { f.HireDate = "2024-02-30" }},
 		{"HireDate", func(f *settingsForm) { f.HireDate = "2024/13/40" }},
 		{"HireDate", func(f *settingsForm) { f.HireDate = "내일" }},
-		{"S3Bucket", func(f *settingsForm) { f.S3Bucket = "-Bad" }},
-		{"S3Bucket", func(f *settingsForm) { f.S3Bucket = "ab" }},
 		{"FlowBaseURL", func(f *settingsForm) { f.FlowMode, f.FlowBaseURL = domain.FlowDirect, "http://flow.example" }},
 		{"FlowBaseURL", func(f *settingsForm) { f.FlowMode, f.FlowBaseURL = domain.FlowDirect, "flow.example" }},
 		{"FlowBaseURL", func(f *settingsForm) { f.FlowMode, f.FlowBaseURL = domain.FlowDirect, "ftp://flow.example" }},
@@ -326,8 +316,8 @@ func TestValidateSettings(t *testing.T) {
 	if bad := validateSettings(f); bad == nil || bad.Msg != "작성자 이름에는 / 또는 \\ 를 쓸 수 없습니다." || strings.Contains(bad.Msg, "규칙") {
 		t.Fatal("author message", bad)
 	}
-	// The first invalid value in form order wins: 템플릿 before 동기화.
-	f.S3Bucket = ""
+	// The first invalid value in form order wins: 템플릿 before 연동.
+	f.FlowMode, f.FlowBaseURL = domain.FlowDirect, "bogus"
 	if bad := validateSettings(f); bad == nil || bad.Field != "AuthorName" {
 		t.Fatal("order", bad)
 	}

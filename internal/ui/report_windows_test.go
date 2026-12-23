@@ -88,7 +88,7 @@ func TestProviderSwitching(t *testing.T) {
 			}
 		case "gemini":
 			c, ok := client.(*ai.Gemini)
-			if !ok || c.APIKey != "second" || c.Model != "gemini-4-hydrogen" || label != "Gemini (gemini-4-hydrogen · 추론 보통)" {
+			if !ok || c.APIKey != "second" || c.Model != "gemini-helium" || label != "Gemini (gemini-helium · 추론 보통)" {
 				t.Fatal("incorrect Gemini client or status")
 			}
 		}
@@ -380,7 +380,7 @@ func TestReviewSaveFlow(t *testing.T) {
 	f.export()
 	a.workers.Wait()
 	a.drain()
-	if asked != 0 || files() != 2 || records() != 2 || f.unrecorded != nil || f.save.text() != "저장" || f.reviewStep() != 3 {
+	if asked != 0 || files() != 2 || records() != 2 || f.unrecorded != nil || f.save.text() != "새 파일로 저장" || f.reviewStep() != 3 {
 		t.Fatal("history retry", asked, files(), records(), a.status)
 	}
 	if pending, _ := dual.RecoverPendingExports(root); len(pending) != 0 {
@@ -625,14 +625,14 @@ func TestPageLayoutOnResize(t *testing.T) {
 	settings.FlowMode = domain.FlowDirect
 	a := headlessApp(t, store, settings, dir, true)
 	a.draft = exportDraft(t, store, settings)
-	for _, tab := range []int{0, 1, 2, settingsTab, flowTab, reviewTab, historyTab} {
+	for _, tab := range []int{0, 1, 2, settingsTab, flowTab, linksTab, reviewTab, historyTab} {
 		a.navigate(tab)
 		p := a.pages[tab]
-		for _, size := range []win.SIZE{{Cx: refW, Cy: refH}, {Cx: 1000, Cy: 580}, {Cx: 1920, Cy: 1009}} {
+		for _, size := range []win.SIZE{{Cx: refW, Cy: refH}, {Cx: 1404, Cy: 761}, {Cx: 1000, Cy: 580}, {Cx: 1920, Cy: 1009}} {
 			check(t, a.main.SetWindowPos(0, win.POINT{}, size, co.SWP_NOMOVE|co.SWP_NOZORDER|co.SWP_NOACTIVATE))
 			a.setFont()
 			p.layout()
-			for group := 1; group <= map[int]int{0: 1, 1: 1, 2: 1, settingsTab: 6, flowTab: 1, reviewTab: 2, historyTab: 1}[tab]; group++ {
+			for group := 1; group <= map[int]int{0: 1, 1: 1, 2: 1, settingsTab: 6, flowTab: 4, linksTab: 3, reviewTab: 2, historyTab: 1}[tab]; group++ {
 				p.show(group)
 				checkControlBounds(t, p)
 			}
@@ -674,6 +674,7 @@ func TestDesktopReport(t *testing.T) {
 	}
 	trapDesktopHTTP(t)
 	s, _, dir := setupReport(t)
+	check(t, (platform.Credentials{Store: s}).Save(platform.OpenAIKey, []byte("isolated-test")))
 	// Only direct mode exposes the Flow credential on the settings page.
 	check(t, s.UpdateSettings(func(v *domain.AppSettings) { v.FlowMode = domain.FlowDirect }))
 	cmd := exec.Command(exe, "--data-dir", dir)
@@ -807,18 +808,20 @@ func TestDesktopReport(t *testing.T) {
 	write(0, "1. Test\r\n2. Test")
 	wait("autosave", func() bool { n, err := s.DailyNote(today); return err == nil && n.RawText == "1. Test\n2. Test" })
 	write(1, "Task")
+	write(2, "2359")
 	click("추가")
 	wait("one-off", func() bool {
 		items, _ := s.OneOffs()
-		return len(items) == 1 && items[0].WorkflowID == 0 && !items[0].AcknowledgedAt.IsZero()
+		return len(items) == 1 && items[0].WorkflowID == 0 && items[0].Title == "Task"
 	})
-	click("완료")
-	wait("completion", func() bool { entries, _ := s.History(time.Now()); return len(entries) == 1 })
-	click("일지 작성")
+	if shownButton("완료") || shownButton("10분 미루기") {
+		t.Fatal("notification requires task management")
+	}
+	click("미리보기")
 	button("다시 생성")
 	write(0, "# Test export")
 	write(3, "Edited task")
-	click("저장")
+	click("두 파일 저장")
 	var record domain.ReportExportRecord
 	wait("dual export", func() bool {
 		records, _ := s.ReportExports(today)
@@ -851,7 +854,7 @@ func TestDesktopReport(t *testing.T) {
 	}
 	checkLayout()
 	tab(1)
-	button("+ 새 루틴")
+	button("+ 새 알림")
 	write(0, "Routine")
 	click("사용")
 	click("저장")
@@ -863,37 +866,36 @@ func TestDesktopReport(t *testing.T) {
 		return len(rules) == 1 && rules[0].Name == "Updated routine"
 	})
 	tab(2)
-	button("업무 추가")
+	button("알림 추가")
 	write(0, "Second task")
+	write(2, "2358")
 	write(3, "Details")
-	click("업무 추가")
-	wait("task notes", func() bool { items, _ := s.OneOffs(); return len(items) == 2 && items[0].Note == "Details" })
+	click("알림 추가")
+	wait("task notes", func() bool {
+		items, _ := s.OneOffs()
+		return len(items) == 2 && (items[0].Note == "Details" || items[1].Note == "Details")
+	})
 	tab(linksTab)
-	button("AI 초안 작성")
+	button("AI 초안")
 	checkLayout()
-	for _, name := range []string{"워처 실행", "첨부파일 저장", "Flow 게시"} {
+	for _, name := range []string{"게시판 확인", "첨부 저장", "Flow 게시"} {
 		if enabled(button(name)) {
 			t.Fatal("online action enabled", name)
 		}
 	}
 	write(0, "회의")
 	write(2, "안건을 검토합니다.")
-	click("AI 초안 작성")
+	click("AI 초안")
 	wait("offline assist", func() bool {
 		var buf [1024]uint16
 		send(controls("Edit")[2], co.WM_GETTEXT, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
 		return strings.Contains(windows.UTF16ToString(buf[:]), "후속 조치")
 	})
-	click("관리 파일 (S3)")
+	click("클라우드")
 	checkLayout()
-	write(0, "테스트 문서")
-	write(1, record.CompanyPath)
-	write(2, "files/test.xlsx")
-	click("저장")
-	wait("managed file", func() bool {
-		files, err := s.ListManagedFiles()
-		return err == nil && len(files) == 1 && files[0].LocalPath == record.CompanyPath
-	})
+	if enabled(button("다운로드")) {
+		t.Fatal("cloud download enabled while signed out")
+	}
 	click("활동 로그")
 	checkLayout()
 	click("새로고침")
@@ -908,13 +910,15 @@ func TestDesktopReport(t *testing.T) {
 	button("검사")
 	click("AI")
 	edits, combos := controls("Edit"), controls("ComboBox")
-	if len(edits) != 3 || len(combos) != 1 {
+	if len(edits) != 2 || len(combos) != 1 {
 		t.Fatal("AI fields")
 	}
-	style, err := edits[0].Style()
-	check(t, err)
-	if style&co.WS(co.ES_READONLY) == 0 {
-		t.Fatal("model field is editable")
+	for _, input := range edits {
+		style, err := input.Style()
+		check(t, err)
+		if style&co.WS(co.ES_PASSWORD) == 0 {
+			t.Fatal("unmasked API key")
+		}
 	}
 	selectProvider := func(i int) {
 		t.Helper()
@@ -923,20 +927,18 @@ func TestDesktopReport(t *testing.T) {
 		check(t, err)
 		send(combo, co.CB_SETCURSEL, uintptr(i), 0)
 		send(main, co.WM_COMMAND, uintptr(co.CBN_SELCHANGE)<<16|uintptr(id), uintptr(combo))
-		var buf [128]uint16
-		send(controls("Edit")[0], co.WM_GETTEXT, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
-		if got := windows.UTF16ToString(buf[:]); got != aiProviders[i].modelLabel() {
-			t.Fatalf("provider %d displayed %q", i, got)
+		if got := send(combo, co.CB_GETCURSEL, 0, 0); int(got) != i {
+			t.Fatalf("provider %d selected %d", i, got)
 		}
 	}
-	write(1, "synthetic-openai")
-	write(2, "synthetic-gemini")
+	write(0, "synthetic-openai")
+	write(1, "synthetic-gemini")
 	selectProvider(1)
 	click("동기화")
 	checkSyncTab := func() {
 		t.Helper()
 		edits := controls("Edit")
-		if len(edits) != 4 {
+		if len(edits) != 3 {
 			t.Fatal("sync fields")
 		}
 		style, err := edits[2].Style()
@@ -944,9 +946,14 @@ func TestDesktopReport(t *testing.T) {
 		if style&co.WS(co.ES_PASSWORD) == 0 {
 			t.Fatal("unmasked password")
 		}
-		for _, name := range []string{"로그인 및 동기화", "연결 확인", "로그아웃", "지금 동기화", "템플릿 업로드", "DB 백업 업로드", "서버에서 전체 복구"} {
+		for _, name := range []string{"로그인 및 동기화", "연결 확인"} {
 			if enabled(button(name)) {
 				t.Fatal("network action enabled in isolated mode")
+			}
+		}
+		for _, name := range []string{"로그아웃", "지금 동기화", "자동 동기화 시작", "템플릿 업로드", "DB 백업 업로드", "서버에서 전체 복구"} {
+			if shownButton(name) {
+				t.Fatalf("signed-out view exposes %q", name)
 			}
 		}
 		checkLayout()
@@ -954,12 +961,12 @@ func TestDesktopReport(t *testing.T) {
 	checkSyncTab()
 	click("연동")
 	checkLayout()
-	style, err = controls("Edit")[2].Style()
+	style, err := controls("Edit")[1].Style()
 	check(t, err)
 	if style&co.WS(co.ES_PASSWORD) == 0 {
 		t.Fatal("unmasked Flow key")
 	}
-	write(2, "synthetic-flow")
+	write(1, "synthetic-flow")
 	click("저장") // Avoid leaving a dirty form during the navigation checks.
 	wait("saved credentials", func() bool { return hasStatus(settingsSaved) })
 	check(t, main.PostMessage(co.WM_SYSCOMMAND, 0xf030, 0))
@@ -972,9 +979,9 @@ func TestDesktopReport(t *testing.T) {
 	checkSyncTab()
 	tab(linksTab)
 	checkLayout()
-	click("관리 파일 (S3)")
+	click("클라우드")
 	checkLayout()
-	click("시그널 · Flow")
+	click("받은 알림")
 	checkLayout()
 	tab(settingsTab)
 	check(t, main.PostMessage(co.WM_SYSCOMMAND, 0xf120, 0))
@@ -1001,7 +1008,7 @@ func TestDesktopReport(t *testing.T) {
 		checkLayout()
 		tab(linksTab)
 		checkLayout()
-		click("관리 파일 (S3)")
+		click("클라우드")
 		checkLayout()
 		click("활동 로그")
 		checkLayout()
@@ -1025,7 +1032,7 @@ func TestDesktopReport(t *testing.T) {
 		return err == nil && settings.CloseToTray && settings.StartHiddenInTray && !settings.StartupInitialized &&
 			settings.AuthorName == "synced" && settings.HireDate == "2020-01-02" &&
 			settings.PersonalTemplatePath == filepath.Join(dir, "synced.md") &&
-			settings.AIProvider == "gemini" && settings.AIModel == "gemini-4-hydrogen"
+			settings.AIProvider == "gemini" && settings.AIModel == "gemini-helium"
 	})
 	flowKey, err := (platform.Credentials{Store: s}).Load("flow_api_key")
 	check(t, err)
@@ -1061,11 +1068,11 @@ func TestDesktopReport(t *testing.T) {
 		wait("settings reload", func() bool { return old != button("저장") && hasStatus(settingsSaved) })
 		button(tc.action)
 		checkLayout()
-		if tc.tab == "AI" && len(controls("Edit")) != 3 {
+		if tc.tab == "AI" && len(controls("Edit")) != 2 {
 			t.Fatal("lost AI tab")
 		}
 	}
-	keyField := controls("Edit")[2]
+	keyField := controls("Edit")[1]
 	if send(keyField, co.WM_GETTEXTLENGTH, 0, 0) != 0 || send(keyField, co.EM_GETPASSWORDCHAR, 0, 0) != '●' || !hasStatus("● 저장됨 (14자)") {
 		t.Fatal("missing or editable stored key preview")
 	}
@@ -1077,7 +1084,7 @@ func TestDesktopReport(t *testing.T) {
 	if !hasStatus("● 저장됨 (14자)") || hasStatus(settingsSaved) {
 		t.Fatal("cancel did not restore saved state")
 	}
-	write(2, "교체-테스트")
+	write(1, "교체-테스트")
 	click("저장")
 	checkKey := func(want string) {
 		t.Helper()
@@ -1114,7 +1121,7 @@ func TestDesktopReport(t *testing.T) {
 		dpi := popup.GetDpiForWindow()
 		x := popupBtnX + 31
 		if status == "dismissed" {
-			x += 4 * 70
+			x += popupStep
 		}
 		check(t, popup.PostMessage(co.WM_LBUTTONUP, 0, win.LPARAM(((120*dpi/96)<<16)|(x*dpi/96))))
 		wait("signal result", func() bool {
@@ -1123,7 +1130,7 @@ func TestDesktopReport(t *testing.T) {
 		})
 	}
 	// A wall-clock change and a resume both replan independent alarms.
-	for j, delay := range []time.Duration{10 * time.Minute, 30 * time.Minute} {
+	for j := range 2 {
 		now := time.Now().Add(-time.Second)
 		id, err := s.AddOneOff("Alarm", "", now, now, true)
 		check(t, err)
@@ -1138,12 +1145,10 @@ func TestDesktopReport(t *testing.T) {
 			return popup != 0 && popup.IsWindowVisible()
 		})
 		dpi := popup.GetDpiForWindow()
-		start := time.Now()
-		x, y := popupBtnX+(j+1)*popupStep+popupBtnW/2, popupBtnY+popupBtnH/2
-		check(t, popup.PostMessage(co.WM_LBUTTONUP, 0, win.LPARAM(((y*dpi/96)<<16)|(x*dpi/96))))
-		wait("snooze duration", func() bool {
+		check(t, popup.PostMessage(co.WM_LBUTTONUP, 0, win.LPARAM(((20*dpi/96)<<16)|((popupW-20)*dpi/96))))
+		wait("notification dismissed without task completion", func() bool {
 			i, err := s.Item(id)
-			return err == nil && i.Status == domain.Snoozed && i.SnoozedUntil.Sub(start) >= delay-time.Second && i.SnoozedUntil.Sub(start) < delay+3*time.Second
+			return err == nil && !i.AcknowledgedAt.IsZero() && !i.Completed && i.SnoozedUntil.IsZero() && !popup.IsWindowVisible()
 		})
 	}
 	wait("backup", func() bool { files, _ := filepath.Glob(filepath.Join(dir, "backups", "*.db")); return len(files) == 1 })

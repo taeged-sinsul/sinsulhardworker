@@ -125,7 +125,7 @@ type ReportExportRecord struct {
 
 const (
 	DefaultOpenAIModel = "gpt-6.1-terra"
-	DefaultGeminiModel = "gemini-4-hydrogen"
+	DefaultGeminiModel = "gemini-helium"
 	// DefaultUpdateRepository is the GitHub owner/repo that publishes releases.
 	DefaultUpdateRepository = "taeged-sinsul/sinsulhardworker"
 )

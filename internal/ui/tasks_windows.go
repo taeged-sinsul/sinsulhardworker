@@ -84,32 +84,29 @@ func dayLabel(t time.Time) string {
 	return t.Format("2006. 1. 2.") + " (" + markdown.KoreanWeekday(t) + ")"
 }
 
-// journal is the Today screen: a scratchpad on the left, today's work on the right.
+// The raw memo auto-saves separately from the explicit two-file export.
 func (p *page) journal() {
-	p.cols = []span{{contentL, 754}, {770, contentR}}
-	p.yb = 300
-	// Header: date navigation and the main action.
-	p.iconButton(248, 22, 34, "\ue76b", func() { p.switchDay(p.day.AddDate(0, 0, -1)) })
+	p.cols = []span{{contentL, 774}, {790, contentR}}
+	p.yb = 288
 	p.left(func() {
-		p.dynamic(290, 22, 210, 34, fontPage, ink, co.DT_CENTER, func() string { return dayLabel(p.day) })
+		p.dynamic(248, 21, 222, 36, fontPage, ink, 0, func() string { return dayLabel(p.day) })
+		p.iconButton(473, 22, 34, "\ue76b", func() { p.switchDay(p.day.AddDate(0, 0, -1)) })
+		p.iconButton(513, 22, 34, "\ue76c", func() { p.switchDay(p.day.AddDate(0, 0, 1)) })
+		p.button(555, 22, 62, "오늘", false, func() { p.switchDay(time.Now()) })
 	})
-	p.iconButton(508, 22, 34, "\ue76c", func() { p.switchDay(p.day.AddDate(0, 0, 1)) })
-	p.button(550, 22, 60, "오늘", false, func() { p.switchDay(time.Now()) })
 	p.with(anchorRight, span{contentL, contentR}, func() {
-		// A draft under review is offered as a way back, never as a disabled button.
 		p.when(func() bool { return p.draft != nil }, func() {
-			p.infoButton(784, 22, 204, draftResume, func() { p.navigate(reviewTab) })
+			p.infoButton(864, 22, 144, "최근 일지 열기", func() { p.navigate(reviewTab) })
 		})
-		compose := p.button(1000, 22, 136, "일지 작성", true, p.generate)
-		compose.busyFn = func() bool { return p.busy }
+		p.button(1018, 22, 118, "양식 설정", false, func() { p.openSettings(groupTemplate) })
 	})
-
-	// Scratchpad.
-	p.card(248, 76, 506, 574)
-	p.dynamic(268, 90, 300, 22, fontSection, ink, 0, func() string { return memoTitle(p.day, time.Now()) })
-	p.toned(534, 90, 200, 22, fontCaption, co.DT_RIGHT, func() string { return p.saved }, func() int { return savedInk(p.saved) })
-	p.line(249, 122, 504)
-	p.note = p.notepad(258, 128, 486, 512, "")
+	p.card(248, 76, 526, 574)
+	p.dynamic(268, 93, 245, 24, fontSection, ink, 0, func() string { return memoTitle(p.day, time.Now()) })
+	p.right(func() {
+		p.toned(534, 93, 220, 24, fontCaption, co.DT_RIGHT, func() string { return p.saved }, func() int { return savedInk(p.saved) })
+	})
+	p.line(249, 130, 524)
+	p.note = p.notepad(258, 140, 506, 426, "").cue("편하게 적어 두세요.\r\n\r\n예) 오전 회의, 자료 검토\r\n     오후 테스트 완료\r\n     내일 수정본 전달")
 	p.note.change = func() {
 		if p.loading {
 			return
@@ -120,51 +117,40 @@ func (p *page) journal() {
 	}
 	p.switchDay(p.day)
 
-	// Today's work: three cards cardGap apart.
-	var items []domain.WorkItem
-	var done int
-	signal := false // a signal row is selected
-	p.card(770, 76, 366, 300)
-	p.title(790, 92, 200, "진행할 업무")
-	p.dynamic(990, 92, 126, 22, fontCaption, muted, co.DT_RIGHT, func() string { return fmt.Sprintf("%d건", len(items)) })
-	tasks := p.list(790, 122, 326, 196, []string{"시간", "업무"}, 72, 0)
-	tasks.empty = "진행할 업무가 없습니다"
-	tasks.columnTone = []int{muted}
-	complete := p.button(790, 328, 72, "완료", false, func() {
-		if i := tasks.selectedRow(); i >= 0 && i < len(items) {
-			p.complete(items[i])
-		}
-	})
-	snooze := p.ghost(870, 328, 104, "10분 미루기", func() {
-		if i := tasks.selectedRow(); i >= 0 && i < len(items) {
-			p.mutated(p.store.Snooze(items[i].ID, time.Now().Add(10*time.Minute)))
-		}
-	})
+	p.line(249, 576, 524)
+	p.left(func() { p.text(268, 596, 145, 34, "개인용 · 제출용", fontBodyBold, labelInk) })
 	p.right(func() {
-		p.when(func() bool { return signal }, func() {
-			p.button(1004, 328, 112, "시그널 무시", false, func() {
-				if i := tasks.selectedRow(); i >= 0 && i < len(items) {
-					p.dismiss(items[i])
-				}
-			})
-		})
+		p.button(416, 596, 104, "미리보기", false, p.generate)
+		compose := p.button(530, 596, 224, "일지 저장    Ctrl + Enter", true, p.generateAndSave)
+		compose.busyFn = func() bool { return p.busy }
+		submitWith(compose, p.note)
 	})
-	tasks.change = func() {
-		i := tasks.selectedRow()
-		if next := i >= 0 && i < len(items) && items[i].Kind == domain.KindSignal; next != signal {
-			signal = next
-			p.reshow()
+
+	p.card(790, 76, 346, 305)
+	p.dynamic(808, 92, 190, 24, fontSection, ink, 0, func() string {
+		if p.day.Format(time.DateOnly) == time.Now().Format(time.DateOnly) {
+			return "오늘의 알림"
 		}
+		return p.day.Format("1월 2일") + " 알림"
+	})
+	p.right(func() { p.ghost(1014, 88, 104, "반복 설정  ›", func() { p.navigate(1) }) })
+	tasks := p.list(808, 132, 310, 231, []string{"시간", "상태", "내용"}, 60, 68, 0)
+	tasks.empty = "등록된 알림 없음"
+	tasks.columnTone = []int{blue, muted, body}
+	tasks.cellInk = func(row, col int) (int, bool) {
+		if col == 0 {
+			return blue, true
+		}
+		return 0, false
 	}
-	y := 76 + 300 + cardGap
-	p.card(770, y, 366, 100)
-	p.title(790, y+12, 300, "단발성 업무 빠른 추가")
-	var title *control
-	p.fill(func() { title = p.edit(790, y+46, 150, fieldH, "").cue("업무 제목") })
-	var alarm *control
+
+	p.card(790, 397, 346, 121)
+	p.title(808, 412, 240, "한 번만 알림")
+	var title, alarm *control
+	p.fill(func() { title = p.edit(808, 451, 146, fieldH, "").cue("알림 내용") })
 	p.right(func() {
-		alarm = p.timeEdit(948, y+46, 92, "")
-		add := p.button(1048, y+46, 68, "추가", false, func() {
+		alarm = p.timeEdit(962, 451, 82, "")
+		add := p.button(1052, 451, 66, "추가", false, func() {
 			if p.addWork(title, nil, alarm, p.day.Format(time.DateOnly), "") {
 				title.set("")
 				alarm.set("")
@@ -172,61 +158,71 @@ func (p *page) journal() {
 		})
 		submitWith(add, title, alarm)
 	})
-	y += 100 + cardGap
-	p.card(770, y, 366, 650-y)
-	p.title(790, y+12, 200, "완료 기록")
-	p.dynamic(990, y+12, 126, 22, fontCaption, muted, co.DT_RIGHT, func() string { return fmt.Sprintf("%d건", done) })
-	timeline := p.list(790, y+40, 326, 650-y-54, []string{"완료", "업무"}, 72, 0)
-	timeline.empty = "아직 완료한 업무가 없습니다"
-	timeline.columnTone = []int{muted}
+
+	p.card(790, 534, 346, 116)
+	p.title(808, 549, 210, "Flow 회의록 알림")
+	p.right(func() {
+		p.ghost(1036, 543, 82, "설정  ›", func() {
+			p.navigate(flowTab)
+			if v := p.pages[flowTab]; p.tab == flowTab && v != nil && v.selectGroup != nil {
+				v.selectGroup(3)
+			}
+		})
+	})
+	p.dynamic(808, 582, 306, 21, fontBodyBold, teal, 0, func() string {
+		m := &p.meetingWatch
+		if !m.rule.Enabled {
+			return "일정 제목으로 회의 찾기"
+		}
+		if !p.Isolated && !flowGateFor(p.settings, p.Isolated, p.Engine != nil, p.syncStatus.LoggedIn).online {
+			return "Flow 연결 필요"
+		}
+		if m.next.ID != "" {
+			return m.next.DueAt.In(flowZone).Format("1/2 15:04") + "   " + m.next.Title
+		}
+		return m.rule.Keyword
+	})
+	p.dynamic(808, 608, 306, 22, fontCaption, muted, 0, func() string {
+		m := &p.meetingWatch
+		if !m.rule.Enabled {
+			return "회의가 끝나면 메일 보낼 시간을 알려 드립니다."
+		}
+		if !p.Isolated && !flowGateFor(p.settings, p.Isolated, p.Engine != nil, p.syncStatus.LoggedIn).online {
+			return "설정에서 Flow 연동을 확인해 주세요."
+		}
+		if m.failure != "" {
+			return m.failure
+		}
+		if m.last.IsZero() {
+			return "Flow 일정 확인 대기 중"
+		}
+		if m.rule.DelayMinutes == 0 {
+			return "종료 직후  ·  " + m.rule.Message
+		}
+		return fmt.Sprintf("종료 %d분 후  ·  %s", m.rule.DelayMinutes, m.rule.Message)
+	})
+
 	p.refresh = func() {
-		target := p.opened
-		if i := tasks.selectedRow(); target == 0 && i >= 0 && i < len(items) {
-			target = items[i].ID
-		}
-		all, err := p.store.Today(p.day)
+		entries, err := p.store.DayReminders(p.day)
 		if err != nil {
-			p.fault(step("오늘 업무를 불러오지 못했습니다.", err))
+			p.fault(step("알림 목록을 불러오지 못했습니다.", err))
 			return
 		}
-		items = nil
 		var rows [][]string
-		selection := 0
-		for _, i := range all {
-			if i.Completed || i.Status == domain.Skipped {
-				continue
-			}
-			if i.ID == target {
-				selection = len(items)
-			}
-			items = append(items, i)
-			rows = append(rows, []string{workTime(i), i.Title})
+		for _, i := range entries {
+			rows = append(rows, []string{workTime(i), oneOffStatus(i), i.Title})
 		}
-		tasks.rows(rows, selection)
-		tasks.change()
-		complete.EnableWindow(len(items) > 0)
-		snooze.EnableWindow(len(items) > 0)
-		history, err := p.store.History(p.day)
-		if err != nil {
-			p.fault(step("완료 기록을 불러오지 못했습니다.", err))
-			return
-		}
-		rows = nil
-		for _, j := range history {
-			rows = append(rows, []string{j.At.Format("15:04"), j.Title})
-		}
-		done = len(rows)
-		timeline.rows(rows, -1)
-		// The draft pill and the signal action depend on state set elsewhere.
+		tasks.rows(rows, -1)
 		p.reshow()
 		p.main.InvalidateRect(nil, false)
 	}
 }
+
 func workTime(i domain.WorkItem) string {
 	if !i.SnoozedUntil.IsZero() {
-		return "↻ " + i.SnoozedUntil.Format("15:04")
+		return i.SnoozedUntil.Format("15:04")
 	}
-	if !i.AcknowledgedAt.IsZero() {
+	if !i.AcknowledgedAt.IsZero() && i.AcknowledgedAt.Before(i.DueAt) {
 		return "—"
 	}
 	return i.DueAt.Format("15:04")
@@ -242,6 +238,9 @@ func (p *page) addWork(title, date, alarm *control, day, note string) bool {
 		day = date.committed()
 	}
 	w, err := workInput(title.value(), day, alarm.committed(), time.Now())
+	if err == nil && !w.notify {
+		err = invalidField("time", "알림 시간을 입력해 주세요.")
+	}
 	if err != nil {
 		p.reject(err, map[string]*control{"title": title, "date": date, "time": alarm})
 		return false
@@ -259,35 +258,40 @@ func oneOffStatus(i domain.WorkItem) string {
 	switch {
 	case i.Completed:
 		return "완료"
-	case i.Status == domain.Snoozed:
-		return "미룸"
+	case i.Status == domain.Skipped:
+		return "제외"
+	case !i.AcknowledgedAt.IsZero():
+		if i.AcknowledgedAt.Before(i.DueAt) {
+			return "없음"
+		}
+		return "표시됨"
 	}
-	return "진행 중"
+	return "예정"
 }
 
 // oneOffs lists one-off work on the left and adds or acts on it on the right.
 func (p *page) oneOffs() {
 	p.cols = []span{{contentL, 640}, {656, contentR}}
 	p.yb = 560
-	p.heading(248, 22, 400, "단발성 업무")
-	list := p.list(248, 76, 392, 574, []string{"기한", "알람", "상태", "제목"}, 92, 62, 62, 0)
-	list.empty = "등록된 단발성 업무가 없습니다"
+	p.heading(248, 22, 400, "일회성 알림")
+	list := p.list(248, 76, 392, 574, []string{"날짜", "시간", "상태", "제목"}, 65, 56, 72, 0)
+	list.empty = "등록된 일회성 알림이 없습니다"
 
 	p.card(656, 76, 480, 296)
-	p.title(676, 92, 300, "새 업무 추가")
+	p.title(676, 92, 300, "새 알림")
 	p.label(676, 124, 72, "제목")
 	title := p.edit(756, 124, 360, fieldH, "").cue("무엇을 해야 하나요?")
-	p.label(676, 168, 72, "기한")
+	p.label(676, 168, 72, "날짜")
 	date := p.dateEdit(756, 168, 130, time.Now().Format(time.DateOnly))
 	var alarm *control
 	p.left(func() {
-		p.label(904, 168, 48, "알람")
+		p.label(904, 168, 48, "시간")
 		alarm = p.timeEdit(952, 168, 96, "")
 	})
 	p.label(676, 212, 72, "메모")
 	note := p.edit(756, 212, 360, 90, "").cue(cueMemo)
 	p.right(func() {
-		add := p.button(1004, 318, 112, "업무 추가", true, func() {
+		add := p.button(1004, 318, 112, "알림 추가", true, func() {
 			if p.addWork(title, date, alarm, "", note.text()) {
 				title.set("")
 				alarm.set("")
@@ -305,7 +309,7 @@ func (p *page) oneOffs() {
 		return nil
 	}
 	p.card(656, 388, 480, 262)
-	p.title(676, 404, 300, "선택한 업무")
+	p.title(676, 404, 300, "선택한 알림")
 	p.dynamic(676, 434, 440, 24, fontBodyBold, ink, 0, func() string {
 		if i := sel(); i != nil {
 			return i.Title
@@ -315,27 +319,22 @@ func (p *page) oneOffs() {
 	p.dynamic(676, 458, 440, 22, fontCaption, muted, 0, func() string {
 		i := sel()
 		if i == nil {
-			return "목록에서 업무를 선택하면 내용이 여기에 표시됩니다."
+			return "목록에서 알림을 선택하면 내용이 여기에 표시됩니다."
 		}
-		alarm := "알람 없음"
+		alarm := "알림 없음"
 		if t := workTime(*i); t != "—" {
-			alarm = "알람 " + t
+			alarm = "알림 " + t
 		}
-		return "기한 " + i.DueAt.Format("2006-01-02") + "   ·   " + alarm + "   ·   " + oneOffStatus(*i)
+		return "날짜 " + i.DueAt.Format("2006-01-02") + "   ·   " + alarm + "   ·   " + oneOffStatus(*i)
 	})
 	detail := p.edit(676, 488, 440, 102, "", co.ES_READONLY) // its placeholder follows the selection
-	var done, del *control
+	var del *control
 	p.right(func() {
-		done = p.button(940, 602, 84, "완료", false, func() {
-			if i := sel(); i != nil && !i.Completed {
-				p.complete(*i)
-			}
-		})
 		del = p.danger(1032, 602, 84, "삭제", func() {
 			if i := sel(); i != nil {
 				// The modal dialog pumps messages and can refresh the list.
 				id := i.ID
-				if p.confirm("선택한 업무를 삭제할까요?") {
+				if p.confirm("선택한 알림을 삭제할까요?") {
 					p.mutated(p.store.DeleteItem(id))
 				}
 			}
@@ -343,7 +342,7 @@ func (p *page) oneOffs() {
 	})
 	list.change = func() {
 		i := sel()
-		done.EnableWindow(i != nil && !i.Completed)
+
 		del.EnableWindow(i != nil)
 		memo, placeholder := "", ""
 		if i != nil {
@@ -373,25 +372,25 @@ func (p *page) oneOffs() {
 func (p *page) routines() {
 	p.cols = []span{{contentL, 584}, {600, contentR}}
 	p.yb = 360
-	p.heading(248, 22, 240, "반복 루틴")
+	p.heading(248, 22, 220, "반복 알림")
 	// Created first, so Tab runs from the header action through the list
 	// into the editor; a new routine starts in 이름.
 	var fresh func()
 	var name *control
 	p.right(func() {
-		p.button(476, 22, 108, "+ 새 루틴", false, func() { fresh(); name.SetFocus() })
+		p.button(476, 22, 108, "+ 새 알림", false, func() { fresh(); name.SetFocus() })
 	})
-	list := p.list(248, 76, 336, 574, []string{"시간", "사용", "루틴"}, 64, 52, 0)
-	list.empty = "등록된 루틴이 없습니다"
+	list := p.list(248, 76, 336, 574, []string{"시간", "반복", "내용"}, 64, 83, 0)
+	list.empty = "등록된 반복 알림이 없습니다"
 	var rules []domain.RoutineRule
 	var rule domain.RoutineRule
 
 	p.card(600, 76, 536, 574)
 	p.dynamic(620, 92, 300, 22, fontCard, ink, 0, func() string {
 		if rule.ID == 0 {
-			return "새 루틴"
+			return "새 알림"
 		}
-		return "루틴 편집"
+		return "알림 편집"
 	})
 	p.label(620, 128, 96, "이름")
 	name = p.edit(724, 128, 392, fieldH, "").cue("예: 주간 보고서 제출")
@@ -417,14 +416,14 @@ func (p *page) routines() {
 		send(pre.HWND, co.EM_SETLIMITTEXT, 4, 0)
 		p.label(1032, 262, 40, "분 전")
 	})
-	p.label(620, 306, 96, "체크리스트")
-	p.caption(620, 334, 96, 40, "한 줄에 하나씩")
+	p.label(620, 306, 96, "참고 메모")
+	p.caption(620, 334, 96, 40, "선택 사항")
 	checklist := p.edit(724, 306, 392, 110, "")
 	p.label(620, 428, 96, "링크/파일")
 	path := p.edit(724, 428, 308, fieldH, "").cue("https:// 또는 파일 경로")
 	p.right(func() {
 		p.button(1040, 428, 76, "파일", false, func() {
-			if v := p.pickFile("루틴에 연결할 파일 선택", path.value()); v != "" {
+			if v := p.pickFile("반복 알림에 연결할 파일 선택", path.value()); v != "" {
 				path.set(v)
 			}
 		})
@@ -456,17 +455,17 @@ func (p *page) routines() {
 		}
 	}
 	p.right(func() {
-		p.button(800, 602, 110, "알람 테스트", false, func() {
+		p.button(800, 602, 110, "알림 테스트", false, func() {
 			p.testTitle = name.value()
 			if p.testTitle == "" {
-				p.testTitle = "알람 테스트"
+				p.testTitle = "알림 테스트"
 			}
 			p.app.refresh()
 		})
 		del = p.danger(918, 602, 84, "삭제", func() {
-			if rule.ID != 0 && p.confirm("이 루틴과 진행 중인 알림을 삭제할까요?") {
+			if rule.ID != 0 && p.confirm("이 반복 알림을 삭제할까요?") {
 				if err := p.store.DeleteRoutineRule(rule.ID); err != nil {
-					p.warn(step("루틴을 삭제하지 못했습니다.", err))
+					p.warn(step("반복 알림을 삭제하지 못했습니다.", err))
 					return
 				}
 				p.reconcile()
@@ -503,7 +502,7 @@ func (p *page) routines() {
 			}
 			id, err := p.store.SaveRoutineRule(r)
 			if err != nil {
-				p.warn(step("루틴을 저장하지 못했습니다.", err))
+				p.warn(step("반복 알림을 저장하지 못했습니다.", err))
 				return
 			}
 			rule.ID = id
@@ -517,7 +516,7 @@ func (p *page) routines() {
 	p.refresh = func() {
 		all, err := p.store.RoutineRules()
 		if err != nil {
-			p.warn(step("루틴 목록을 불러오지 못했습니다.", err))
+			p.warn(step("반복 알림 목록을 불러오지 못했습니다.", err))
 			return
 		}
 		rules = all
@@ -529,7 +528,15 @@ func (p *page) routines() {
 			}
 			on := "끔"
 			if r.Enabled {
-				on = "켬"
+				on = "매일"
+				if r.RecurrenceKind == "weekly" {
+					on = ""
+					for j, n := range []string{"월", "화", "수", "목", "금", "토", "일"} {
+						if r.WeekdayMask&(1<<((j+1)%7)) != 0 {
+							on += n
+						}
+					}
+				}
 			}
 			rows = append(rows, []string{r.TimeHHMM, on, r.Name})
 		}
@@ -595,7 +602,7 @@ func historyNotesText(note string, entries []domain.JournalEntry) string {
 func (p *page) history() {
 	p.cols = []span{{contentL, 520}, {536, contentR}}
 	p.yb = 450
-	p.heading(248, 22, 400, "이력")
+	p.heading(248, 22, 400, "일지 보관함")
 	// Stored export paths follow the portable folder when it is moved.
 	paths := domain.PathsFor(p.DataDir)
 	dates := p.list(248, 76, 272, 574, []string{"기록 날짜", "보고서"}, 176, 0)

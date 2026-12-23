@@ -212,7 +212,7 @@ func (e *Engine) PullSignals(ctx context.Context) (int, error) {
 				sig.DeliverAt = time.Now()
 			}
 			if strings.TrimSpace(sig.Title) == "" {
-				sig.Title = "새 시그널"
+				sig.Title = "새 알림"
 			}
 			_, created, err := e.store.UpsertSignalAndMaterialize(sig)
 			if err != nil {

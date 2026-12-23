@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"time"
 	"unsafe"
 
 	"github.com/rodrigocfd/windigo/co"
@@ -12,6 +13,22 @@ import (
 
 func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uintptr {
 	switch msg {
+	case co.WM_GETMINMAXINFO:
+		if lp == 0 {
+			return 0
+		}
+		// MINMAXINFO holds five POINTs. Keep small monitors usable, while
+		// preventing a manual resize from shrinking the type to a few pixels.
+		type minMaxInfo struct{ reserved, maxSize, maxPosition, minTrack, maxTrack win.POINT }
+		m := *(**minMaxInfo)(unsafe.Pointer(&lp))
+		dpi := w.GetDpiForWindow()
+		x, y := platform.Scale(1000, dpi), platform.Scale(620, dpi)
+		if area, err := platform.WorkArea(w); err == nil {
+			x = min(x, area.Right-area.Left)
+			y = min(y, area.Bottom-area.Top)
+		}
+		m.minTrack = win.POINT{X: x, Y: y}
+		return 0
 	case co.WM_QUERYENDSESSION:
 		if a.flush() {
 			return 1
@@ -73,15 +90,20 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 	case platform.WM_POWERBROADCAST:
 		if wp == platform.PBT_APMRESUMEAUTOMATIC || wp == platform.PBT_APMRESUMESUSPEND {
 			a.reconcile()
+			a.pollMeetings()
 		}
 		return 1
 	case platform.WM_WTSSESSION_CHANGE:
 		if wp == platform.WTS_SESSION_UNLOCK || wp == platform.WTS_SESSION_LOCK {
 			a.locked = wp == platform.WTS_SESSION_LOCK
+			if !a.locked {
+				a.pollMeetings()
+			}
 			a.reconcile()
 		}
 	case platform.WM_TIMECHANGE:
 		a.reconcile()
+		a.pollMeetings()
 	case co.WM_PAINT:
 		a.paint(w, a.paintMain)
 	case co.WM_CTLCOLOREDIT, co.WM_CTLCOLORSTATIC, co.WM_CTLCOLORBTN:
@@ -154,7 +176,7 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 		}
 	case co.WM_MOUSEMOVE:
 		x, y := point(a.mainDPI(), lp)
-		if hot := navAt(x, y); hot != a.navHot {
+		if hot := a.activeNavAt(x, y); hot != a.navHot {
 			a.navHot = hot
 			rc := win.RECT{Right: a.px(sidebarW), Bottom: a.px(navTop + len(tabs)*navH)}
 			w.InvalidateRect(&rc, false)
@@ -183,7 +205,7 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 		}
 	case co.WM_LBUTTONUP:
 		x, y := point(a.mainDPI(), lp)
-		if i := navAt(x, y); i >= 0 {
+		if i := a.activeNavAt(x, y); i >= 0 {
 			a.navigate(i)
 		}
 	case co.WM_TIMER:
@@ -193,6 +215,8 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 			a.flush()
 		case presentationTimer:
 			a.refresh()
+		case noticeTimer:
+			a.expireNotice(time.Now())
 		}
 	case wake:
 		a.drain()
@@ -202,6 +226,13 @@ func (a *app) mainProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uint
 	case showMain:
 		a.open()
 	case co.WM_COMMAND:
+		// Queued clicks from a page that was hidden by key removal cannot
+		// start another operation. Tray commands and settings remain live.
+		if a.keyMissing && lp != 0 {
+			if p := a.pages[settingsTab]; p == nil || !p.ownsControl(a.byHandle[win.HWND(lp)]) {
+				return 0
+			}
+		}
 		if lp == 0 {
 			a.command(int(wp) & 0xffff)
 		} else if c := a.byHandle[win.HWND(lp)]; c != nil {
@@ -281,22 +312,7 @@ func (a *app) alarmProc(w win.HWND, msg co.WM, wp win.WPARAM, lp win.LPARAM) uin
 		a.paint(w, a.paintAlarm)
 	case co.WM_LBUTTONUP:
 		x, y := point(w.GetDpiForWindow(), lp)
-		if y >= popupNavY && y < popupNavY+popupNavH && len(a.pending) > 1 && a.testTitle == "" {
-			step := 0
-			switch {
-			case x >= popupPrevX && x < popupPrevX+22:
-				step = -1
-			case x >= popupNextX && x < popupNextX+22:
-				step = 1
-			}
-			if step != 0 {
-				a.popupIndex = (a.popupIndex + len(a.pending) + step) % len(a.pending)
-				w.InvalidateRect(nil, false)
-			}
-		}
-		if i := a.popupHit(x, y); i >= 0 && (len(a.pending) > 0 || a.testTitle != "") {
-			a.action(i)
-		}
+		a.clickNotice(x, y)
 	default:
 		return w.DefWindowProc(msg, wp, lp)
 	}

@@ -352,6 +352,19 @@ func TestSettingsSaveUploadsManagedTemplates(t *testing.T) {
 	// [템플릿 업로드] on the 동기화 tab retries both saved templates manually.
 	p := page()
 	p.selectGroup(groupSync - 1)
+	if !a.keyMissing {
+		t.Fatal("work should still be locked")
+	}
+	for _, c := range p.controls {
+		switch c.text() {
+		case "템플릿 업로드", "DB 백업 업로드", "서버에서 전체 복구":
+			if enabled(c.HWND) {
+				t.Fatal("manual transfer enabled without key", c.text())
+			}
+		}
+	}
+	check(t, creds.Save(platform.OpenAIKey, []byte(rand.Text())))
+	a.refreshKeyAccess()
 	retried := false
 	for _, c := range p.controls {
 		if p.visible(c.group) && c.click != nil && c.text() == "템플릿 업로드" && enabled(c.HWND) {

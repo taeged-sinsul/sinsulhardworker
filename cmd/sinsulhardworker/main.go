@@ -137,6 +137,13 @@ func run() error {
 		return err
 	}
 	defer store.Close()
+	settings, err := store.Settings()
+	if err != nil {
+		return err
+	}
+	if (add || report) && !ui.HasAIKey(store, settings) {
+		return errors.New("설정에서 AI 키를 등록해 주세요.")
+	}
 	if report {
 		if !domain.IsPortableFilename(*output) || !strings.EqualFold(filepath.Ext(*output), ".xlsx") {
 			return errors.New("--output must be a single .xlsx filename")
@@ -145,10 +152,6 @@ func run() error {
 			return err
 		}
 		return export(store, *template, filepath.Join(paths.ReportsDir(), *output), *sheet)
-	}
-	settings, err := store.Settings()
-	if err != nil {
-		return err
 	}
 	if *startup != "" {
 		if err = settings.ApplyStartup(platform.Startup{}, *startup == "on"); err != nil {
@@ -181,6 +184,11 @@ func run() error {
 		}
 	}
 	if *demo {
+		// --test-alarm has its own disposable database and no network.
+		// It must not unlock the user's actual account or portable data.
+		if err = (platform.Credentials{Store: store}).Save(platform.OpenAIKey, []byte("isolated-alarm-fixture")); err != nil {
+			return err
+		}
 		now := time.Now()
 		_, err = store.AddItem(domain.WorkItem{Kind: domain.OneOff, Title: "단발성 업무", Received: now, Due: now.Add(8 * time.Second)})
 		if err != nil {

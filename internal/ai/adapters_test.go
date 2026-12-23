@@ -142,7 +142,7 @@ func TestOpenAIRejectsInvalidJSON(t *testing.T) {
 
 func TestGeminiGenerateContent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1beta/models/gemini-4-hydrogen:generateContent" || r.Header.Get("x-goog-api-key") != "g-key" {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1beta/models/gemini-helium:generateContent" || r.Header.Get("x-goog-api-key") != "g-key" {
 			t.Errorf("unexpected %s key=%q", r.URL.Path, r.Header.Get("x-goog-api-key"))
 		}
 		if r.URL.Query().Get("key") != "" {

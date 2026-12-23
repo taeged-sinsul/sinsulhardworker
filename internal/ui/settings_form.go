@@ -7,25 +7,19 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 
 	"sinsulhardworker/internal/domain"
 	"sinsulhardworker/internal/inputfmt"
-	"sinsulhardworker/internal/report/xlsx"
 	syncengine "sinsulhardworker/internal/sync"
 )
 
 // Settings form logic without Win32 calls, so it is tested on every platform.
 
-// Values of the settings combo boxes, in display order.
-var (
-	dayCountModes = []string{"calendar", "business"}
-	columnDModes  = []string{xlsx.ColumnDTimeOfDay, xlsx.ColumnDStatus}
-	flowModes     = []string{domain.FlowPocketBase, domain.FlowDirect, domain.FlowDisabled}
-)
+// Flow connection choices in display order.
+var flowModes = []string{domain.FlowPocketBase, domain.FlowDirect, domain.FlowDisabled}
 
 // managedTemplates are the data-folder copies of the templates in the form.
 type managedTemplates struct {
@@ -188,15 +182,14 @@ func validFlowURL(s string) bool {
 // settingsForm holds what a settings page shows. The tray icon is always
 // shown and minimizing always hides to it, so neither is a form field.
 type settingsForm struct {
-	StartWithWindows, CloseToTray                                        bool
-	PersonalTemplatePath, CompanyTemplatePath                            string
-	AuthorName, HireDate, DayCountMode, CompanyTodayColDMode, AIProvider string
-	SyncEnabled, AutoUploadS3                                            bool
-	S3Bucket, PocketBaseURL, PocketBaseEmail                             string
-	FlowMode, FlowBaseURL, FlowDefaultProject                            string
-	UpdateRepository                                                     string
-	AutoCheckUpdates                                                     bool
-	SecretEdits                                                          bool // a key was typed or marked for deletion
+	StartWithWindows, CloseToTray             bool
+	PersonalTemplatePath, CompanyTemplatePath string
+	AuthorName, HireDate, AIProvider          string
+	AutoUploadS3                              bool
+	PocketBaseURL, PocketBaseEmail            string
+	FlowMode, FlowBaseURL                     string
+	AutoCheckUpdates                          bool
+	SecretEdits                               bool // a key was typed or marked for deletion
 }
 
 // savedForm is the form a settings page shows for s before any edit.
@@ -205,11 +198,11 @@ func savedForm(s domain.AppSettings) settingsForm {
 		StartWithWindows: s.StartWithWindows, CloseToTray: s.CloseToTray,
 		PersonalTemplatePath: s.PersonalTemplatePath, CompanyTemplatePath: s.CompanyTemplatePath,
 		AuthorName: s.AuthorName, HireDate: s.HireDate,
-		DayCountMode: s.DayCountMode, CompanyTodayColDMode: s.CompanyTodayColDMode, AIProvider: s.AIProvider,
-		SyncEnabled: s.SyncEnabled, AutoUploadS3: s.AutoUploadS3,
-		S3Bucket: s.S3Bucket, PocketBaseURL: s.PocketBaseURL, PocketBaseEmail: s.PocketBaseEmail,
-		FlowMode: s.FlowMode, FlowBaseURL: s.FlowBaseURL, FlowDefaultProject: s.FlowDefaultProject,
-		UpdateRepository: s.UpdateRepository, AutoCheckUpdates: s.AutoCheckUpdates,
+		AIProvider:    s.AIProvider,
+		AutoUploadS3:  s.AutoUploadS3,
+		PocketBaseURL: s.PocketBaseURL, PocketBaseEmail: s.PocketBaseEmail,
+		FlowMode: s.FlowMode, FlowBaseURL: s.FlowBaseURL,
+		AutoCheckUpdates: s.AutoCheckUpdates,
 	}
 }
 
@@ -226,7 +219,7 @@ func choice(v string, options []string) string {
 // so untouched defaults compare equal to the saved settings.
 func (f settingsForm) normalized(providers []string) settingsForm {
 	for _, s := range []*string{&f.AuthorName, &f.HireDate,
-		&f.S3Bucket, &f.PocketBaseEmail, &f.FlowBaseURL, &f.FlowDefaultProject} {
+		&f.PocketBaseEmail, &f.FlowBaseURL} {
 		*s = strings.TrimSpace(*s)
 	}
 	for _, s := range []*string{&f.PersonalTemplatePath, &f.CompanyTemplatePath} {
@@ -234,12 +227,9 @@ func (f settingsForm) normalized(providers []string) settingsForm {
 	}
 	// A hire date typed as 20241012 or 2024.10.12 is the date it names.
 	f.HireDate = normalizeHireDate(f.HireDate)
-	f.DayCountMode = choice(f.DayCountMode, dayCountModes)
-	f.CompanyTodayColDMode = choice(f.CompanyTodayColDMode, columnDModes)
 	f.FlowMode = choice(f.FlowMode, flowModes)
 	f.AIProvider = choice(f.AIProvider, providers)
 	f.PocketBaseURL = domain.NormalizePocketBaseURL(f.PocketBaseURL)
-	f.UpdateRepository = domain.NormalizeUpdateRepository(f.UpdateRepository)
 	return f
 }
 
@@ -287,15 +277,15 @@ func settingsFieldGroup(field string) int {
 	switch field {
 	case "StartWithWindows", "CloseToTray":
 		return groupGeneral
-	case "PersonalTemplatePath", "CompanyTemplatePath", "AuthorName", "HireDate", "DayCountMode", "CompanyTodayColDMode":
+	case "PersonalTemplatePath", "CompanyTemplatePath", "AuthorName", "HireDate":
 		return groupTemplate
 	case "AIProvider":
 		return groupAI
-	case "SyncEnabled", "AutoUploadS3", "S3Bucket", "PocketBaseURL", "PocketBaseEmail":
+	case "AutoUploadS3", "PocketBaseURL", "PocketBaseEmail":
 		return groupSync
-	case "FlowMode", "FlowBaseURL", "FlowDefaultProject":
+	case "FlowMode", "FlowBaseURL":
 		return groupLinks
-	case "UpdateRepository", "AutoCheckUpdates":
+	case "AutoCheckUpdates":
 		return groupUpdate
 	}
 	return 0
@@ -309,8 +299,6 @@ type invalidSetting struct {
 
 func (e *invalidSetting) Error() string { return e.Msg }
 
-var s3Bucket = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
-
 // validateSettings checks the values a save would write, in the order the
 // form shows them, and returns the first invalid one or nil. Report folders
 // and file names are fixed inside the data folder, so no path is validated.
@@ -320,8 +308,6 @@ func validateSettings(f settingsForm) *invalidSetting {
 		return &invalidSetting{"AuthorName", "작성자 이름에는 / 또는 \\ 를 쓸 수 없습니다."}
 	case strings.TrimSpace(f.HireDate) != "" && !validHireDate(f.HireDate):
 		return &invalidSetting{"HireDate", "입사일은 YYYY-MM-DD 형식으로 입력해 주세요. 예: 2024-03-02"}
-	case !s3Bucket.MatchString(f.S3Bucket):
-		return &invalidSetting{"S3Bucket", "S3 버킷 이름은 영문 소문자와 숫자, 붙임표로 3~63자 이내로 입력해 주세요. 처음과 끝에는 붙임표를 쓸 수 없습니다."}
 	case f.FlowMode == domain.FlowDirect && strings.TrimSpace(f.FlowBaseURL) != "" && !validFlowURL(f.FlowBaseURL):
 		return &invalidSetting{"FlowBaseURL", flowURLInvalid}
 	}
@@ -349,8 +335,6 @@ func invalidShort(field string) string {
 		return "이름에 / \\ 는 쓸 수 없습니다"
 	case "HireDate":
 		return "YYYY-MM-DD 형식으로 입력해 주세요"
-	case "S3Bucket":
-		return "영문 소문자, 숫자, 붙임표 3~63자"
 	case "PersonalTemplatePath", "CompanyTemplatePath":
 		return "파일을 찾을 수 없습니다"
 	case "PocketBaseURL", "PocketBaseEmail":

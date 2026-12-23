@@ -24,7 +24,7 @@ func TestFlowNavigationAndDates(t *testing.T) {
 	if len(tabs) != 7 || len(icons) != 7 || reviewTab != 7 {
 		t.Fatal("sidebar size")
 	}
-	for i, name := range []string{"오늘 / 일지", "반복 루틴", "단발성 업무", "Flow", "연동 · 파일", "이력", "설정"} {
+	for i, name := range []string{"업무 일지", "반복 알림", "일회성 알림", "Flow 캘린더", "연동 · 파일", "일지 보관함", "설정"} {
 		if tabs[i] != name || navAt(40, navTop+i*navH+12) != i {
 			t.Fatal(name)
 		}
@@ -131,12 +131,6 @@ func TestFlowFormatting(t *testing.T) {
 			t.Error(tc.e.StartAt, tc.now)
 		}
 	}
-	if h, w := calendarColumns(1); len(h) != 3 || len(w) != 3 || w[2] != 0 || h[2] != "제목" {
-		t.Fatal("single calendar keeps the title flexible", h, w)
-	}
-	if h, w := calendarColumns(2); len(h) != 4 || h[3] != "캘린더" || w[3] != 0 {
-		t.Fatal("several calendars show the calendar column", h, w)
-	}
 	pairs := eventPairs(flow.CalendarEvent{CalendarName: "일정", Attendees: []string{"가", "나"}})
 	if pairs[1] != [2]string{"장소", ""} || pairs[2][1] != "가, 나" {
 		t.Fatal(pairs)
@@ -187,8 +181,8 @@ func TestFlowGate(t *testing.T) {
 		t.Fatal("PocketBase without an engine")
 	}
 
-	// Without a connection the page shows only the gate, whose one button
-	// opens the settings sub-tab that fixes it.
+	// Without a connection, the gate offers the right settings tab
+	// and access to the local rule, with no remote content visible.
 	store, settings, dir := setupReport(t)
 	for _, tc := range []struct {
 		mode  string
@@ -198,7 +192,7 @@ func TestFlowGate(t *testing.T) {
 		a := headlessApp(t, store, settings, dir, false)
 		a.navigate(flowTab)
 		p := a.pages[flowTab]
-		var open *control
+		var open, alarm *control
 		for _, c := range p.controls {
 			if !p.shown(c.item) {
 				continue
@@ -208,10 +202,23 @@ func TestFlowGate(t *testing.T) {
 				t.Fatal("Flow content shown without a connection", c.text())
 			case c.text() == flowOpenSettings:
 				open = c
+			case c.text() == "회의록 알림":
+				alarm = c
 			}
 		}
 		if open == nil || open.kind != ctlPrimary {
 			t.Fatal("missing 설정 열기")
+		}
+		if alarm == nil {
+			t.Fatal("missing offline alarm editor")
+		}
+		alarm.click()
+		if p.active != 4 || p.shown(open.item) || p.shown(alarm.item) {
+			t.Fatal("offline editor")
+		}
+		p.selectGroup(0)
+		if !p.shown(open.item) {
+			t.Fatal("return to connection gate")
 		}
 		open.click()
 		if a.tab != settingsTab || a.pages[settingsTab].active != tc.group {
@@ -229,6 +236,7 @@ func TestDesktopFlowActions(t *testing.T) {
 	trapDesktopHTTP(t)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	today := flowDay(time.Now())
 	var sent, created, loaded atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var data string
@@ -257,6 +265,7 @@ func TestDesktopFlowActions(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
+		data = strings.ReplaceAll(data, "20260601", today.Format("20060102"))
 		fmt.Fprintf(w, `{"response":{"success":true,"data":%s}}`, data)
 	}))
 	defer srv.Close()
@@ -349,7 +358,7 @@ func TestDesktopFlowActions(t *testing.T) {
 	click("+ 새 일정")
 	checkControlBounds(t, p)
 	title := edit(0)
-	if edit(1).text() != "2026-06-01" {
+	if edit(1).text() != today.Format(time.DateOnly) {
 		t.Fatal("date not prefilled", edit(1).text())
 	}
 	// Date and time inputs format and submit on Enter.
@@ -375,6 +384,11 @@ func TestDesktopFlowActions(t *testing.T) {
 	if created.Load() != 1 || title.text() != "" || p.shown(title.item) {
 		t.Fatal("create")
 	}
+	click("회의록 알림 설정")
+	if p.active != 4 || edit(0).text() != "회의" {
+		t.Fatal("missing reminder prefill", p.active)
+	}
+	checkControlBounds(t, p)
 	click("채팅")
 	settle()
 	if text := edit(0).text(); !strings.Contains(text, "    첨부 · 문서") || !strings.Contains(text, "    확인") {

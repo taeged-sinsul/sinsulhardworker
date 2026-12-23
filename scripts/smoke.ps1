@@ -1,6 +1,6 @@
 param(
     [string]$Executable = "$PSScriptRoot\..\dist\sinsulhardworker.exe",
-    [ValidateSet('All','Done','10m','30m','Open')][string]$Action = 'All'
+    [ValidateSet('All','Close','Timeout')][string]$Action = 'All'
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -53,7 +53,7 @@ public static class Spike {
 "@
 function Assert-Spike($ok, $reason) { if (!$ok) { throw $reason } }
 function Wait-Spike($condition, $reason) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    $deadline = [DateTime]::UtcNow.AddSeconds(25)
     while (!(& $condition)) {
         [System.Windows.Forms.Application]::DoEvents()
         if ($app.HasExited -or [DateTime]::UtcNow -gt $deadline) { throw $reason }
@@ -110,7 +110,7 @@ try {
     Assert-Spike (![Spike]::IsWindowVisible($main) -and ![Spike]::IsWindowVisible($alarm)) 'Expected hidden windows'
     Assert-Spike ([Spike]::Tray($main)) 'Missing tray icon'
     $style = [Spike]::GetWindowLong($main,-16)
-    Assert-Spike (($style -band 0x50000) -eq 0x10000) 'Expected maximize without thick frame'
+    Assert-Spike (($style -band 0x50000) -eq 0x50000) 'Expected resizable window with maximize'
     $rect = New-Object Spike+Rect
     $area = New-Object Spike+Rect
     [void][Spike]::GetWindowRect($main,[ref]$rect)
@@ -118,7 +118,7 @@ try {
     $scale = [Spike]::GetDpiForWindow($main)/96
     $width = $rect.Right-$rect.Left
     $height = $rect.Bottom-$rect.Top
-    Assert-Spike ($width -eq [Math]::Min([int](1180*$scale),$area.Right-$area.Left) -and $height -eq [Math]::Min([int](740*$scale),$area.Bottom-$area.Top)) "Size $width x $height"
+    Assert-Spike ($width -eq [Math]::Min([int](1420*$scale),$area.Right-$area.Left) -and $height -eq [Math]::Min([int](800*$scale),$area.Bottom-$area.Top)) "Size $width x $height"
     Start-Sleep -Seconds 3
     $private = [Spike]::PrivateWorkingSet($app.Handle)
     Assert-Spike ($private -gt 0 -and ![Spike]::IsWindowVisible($alarm)) 'Idle sample unavailable'
@@ -140,23 +140,17 @@ try {
     $later = [Spike]::GetForegroundWindow()
     Write-Output "Main $main popup $alarm later $later"
     Assert-Spike ($before -eq $after -and $before -eq $later) 'Foreground changed during alarm'
-    Assert-Spike ([Spike]::IsWindowVisible($alarm) -and ![Spike]::IsWindowVisible($main) -and [Spike]::Tray($main)) 'Expected persistent popup with hidden main'
-    $button = @('Done','10m','30m','Open').IndexOf($Action)
-    # Popup buttons: 79 DIP wide on an 87 DIP pitch from x=21, y=104..136.
-    $click = ([int](120*$scale) -shl 16) + [int]((60+87*$button)*$scale)
-    [void][Spike]::PostMessage($alarm,0x202,0,$click)
-    Wait-Spike { ![Spike]::IsWindowVisible($alarm) } "$Action did not acknowledge"
-    if ($Action -ne 'Open') {
-        Assert-Spike ([Spike]::GetForegroundWindow() -eq $before -and ![Spike]::IsWindowVisible($main)) "$Action stole focus or showed main"
-        [void][Spike]::PostMessage($main,0x8001,0,0x202)
+    Assert-Spike ([Spike]::IsWindowVisible($alarm) -and ![Spike]::IsWindowVisible($main) -and [Spike]::Tray($main)) 'Expected popup with hidden main'
+    if ($Action -eq 'Close') {
+        $click = ([int](20*$scale) -shl 16) + [int](420*$scale)
+        [void][Spike]::PostMessage($alarm,0x202,0,$click)
     }
+    Wait-Spike { ![Spike]::IsWindowVisible($alarm) } "$Action left popup visible"
+    Assert-Spike ([Spike]::GetForegroundWindow() -eq $before -and ![Spike]::IsWindowVisible($main)) "$Action stole focus or showed main"
+    [void][Spike]::PostMessage($main,0x8001,0,0x202)
     Wait-Spike { [Spike]::IsWindowVisible($main) } 'Tray restore failed'
-    if ($Action -eq 'Open') {
-        Wait-Spike { [Spike]::Count($main) -eq 1 -and [Spike]::Done($main) -ne [IntPtr]::Zero } 'Open did not select pending item'
-        [void][Spike]::PostMessage([Spike]::Done($main),0xF5,0,0)
-    }
-    $expected = [int]($Action -in '10m','30m')
-    Wait-Spike { [Spike]::Count($main) -eq $expected } 'Pending list has incorrect row count'
+    Wait-Spike { [Spike]::Count($main) -eq 1 } 'Delivered reminder missing from agenda'
+    Assert-Spike ([Spike]::Done($main) -eq [IntPtr]::Zero) 'Unexpected completion action'
     [void][Spike]::PostMessage($main,0x112,0xf030,0)
     Wait-Spike { [Spike]::IsZoomed($main) } 'Maximize failed'
     [void][Spike]::PostMessage($main,0x10,0,0)
@@ -164,7 +158,7 @@ try {
     Assert-Spike ([Spike]::Tray($main) -and !$app.HasExited) 'Tray lost on close'
     Start-Sleep -Milliseconds 1200
     Assert-Spike (![Spike]::IsWindowVisible($alarm)) 'Alarm reappeared after acknowledgement'
-    Write-Output "PASS persistent bottom-right popup, unchanged focus, $Action, restore, maximize, close to tray"
+    Write-Output "PASS timed bottom-right popup, unchanged focus, $Action, restore, maximize, close to tray"
 } finally {
     if ($main -ne [IntPtr]::Zero) { [void][Spike]::PostMessage($main,0x111,2,0) }
     if (!$app.WaitForExit(3000)) { $app.Kill(); $app.WaitForExit() }
@@ -182,7 +176,7 @@ try {
     $focusWindow.Height = 90
     $focusWindow.Show()
     if ($Action -eq 'All') {
-        foreach ($mode in 'Done','10m','30m','Open') { Invoke-AlarmSmoke $mode $focusWindow }
+        foreach ($mode in 'Close','Timeout') { Invoke-AlarmSmoke $mode $focusWindow }
     } else { Invoke-AlarmSmoke $Action $focusWindow }
 } finally {
     $focusWindow.Dispose()

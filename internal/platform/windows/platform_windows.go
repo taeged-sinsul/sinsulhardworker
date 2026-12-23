@@ -231,3 +231,20 @@ func DrawText(dc win.HDC, text string, r *win.RECT, flags co.DT) int {
 	height, _, _ := drawTextW.Call(uintptr(dc), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)-1), uintptr(unsafe.Pointer(r)), uintptr(flags))
 	return int(height)
 }
+
+// SessionLocked covers a launch in an already locked session, before the
+// first WM_WTSSESSION_CHANGE. WTSINFOEX level 1 stores SessionFlags at +16.
+func SessionLocked() bool {
+	var ptr unsafe.Pointer
+	var n uint32
+	ok, _, _ := wts.NewProc("WTSQuerySessionInformationW").Call(0, 0xffffffff, 25, uintptr(unsafe.Pointer(&ptr)), uintptr(unsafe.Pointer(&n)))
+	if ok == 0 {
+		return false
+	}
+	defer wts.NewProc("WTSFreeMemory").Call(uintptr(ptr))
+	if ptr == nil || n < 20 {
+		return false
+	}
+	data := unsafe.Slice((*uint32)(ptr), 5)
+	return data[0] == 1 && data[4] == 0
+}

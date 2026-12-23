@@ -25,7 +25,7 @@ const (
 	contentL     = 248
 	contentR     = 1136
 	footerH      = 30
-	navTop, navH = 84, 44
+	navTop, navH = 90, 50
 	fieldH       = 34
 )
 
@@ -110,6 +110,7 @@ const (
 )
 
 type control struct {
+	calendar *flowMonthGrid
 	win.HWND
 	item
 	kind          ctlKind
@@ -271,6 +272,16 @@ func (p *page) locate(it item) rect {
 		box = p.column(r.x + r.w/2)
 	}
 	A, B := m(box.a), m(box.b)
+	// Give the month grid roughly four fifths of any additional width.
+	if it.group == 1 && p.pages[flowTab] == p && width > refW {
+		bonus := (width - refW) / 5
+		switch box {
+		case span{248, 788}:
+			B += bonus
+		case span{804, 1136}:
+			A += bonus
+		}
+	}
 	switch it.anchor {
 	case anchorCenter:
 		r.x = (A + B - r.w) / 2

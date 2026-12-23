@@ -27,8 +27,8 @@ type aiProvider struct {
 }
 
 var aiProviders = []aiProvider{
-	{"openai", "OpenAI", "GPT 6.1 Terra", platform.OpenAIKey, ai.OpenAIReasoningEffort},
-	{"gemini", "Gemini", "Gemini 4 Hydrogen", platform.GeminiKey, ai.GeminiThinkingLevel},
+	{"openai", "OpenAI", "GPT-6.1 Terra", platform.OpenAIKey, ai.OpenAIReasoningEffort},
+	{"gemini", "Gemini", "Gemini Helium", platform.GeminiKey, ai.GeminiThinkingLevel},
 }
 
 // aiProviderIDs are the provider ids in combo box order.
@@ -81,18 +81,17 @@ func (p *page) preferences() {
 	// The tray icon is always shown and minimizing always hides to it; only
 	// startup and closing are choices.
 	y := cardTop
-	p.card(cardX, y, cardW, 136)
-	p.cardHead(cardX, y, cardW, "동작", "시작과 트레이 동작", startupTip)
+	p.card(cardX, y, cardW, 120)
+	p.cardHead(cardX, y, cardW, "시작과 종료", "", startupTip)
 	startup := p.check(268, y+44, 330, startupLabel, s.StartWithWindows)
 	startup.EnableWindow(!p.Isolated)
 	closeTray := p.check(268, y+76, 330, "닫을 때 트레이로 보내기", s.CloseToTray)
-	p.caption(272, y+106, 600, 20, trayAlwaysNote)
 
 	// Journals, reports, templates and backups all live in the data folder;
 	// it is shown read-only and cannot be moved from here.
-	y += 136 + cardGap
+	y += 120 + cardGap
 	p.card(cardX, y, cardW, 100)
-	p.cardHead(cardX, y, cardW, "데이터", dataHint, backupTip)
+	p.cardHead(cardX, y, cardW, "데이터", "", backupTip)
 	if p.Isolated {
 		p.left(func() {
 			p.pillArt(326, y+13, 140, false, func() string { return "테스트 환경" }, func() tone { return toneWarn })
@@ -113,9 +112,9 @@ func (p *page) preferences() {
 	y = cardTop
 	label := func(path string) string { return templateLabel(p.DataDir, path) }
 	p.card(cardX, y, cardW, 166)
-	p.cardHead(cardX, y, cardW, "템플릿 파일", templateCopyHint, templateCopyNote)
-	p.label(labelX, y+rowStep, 124, "개인 템플릿 (.md)")
-	personal := p.displayEdit(fieldX, y+rowStep, 544, s.PersonalTemplatePath, label).cue("선택 사항 · Markdown 템플릿")
+	p.cardHead(cardX, y, cardW, "일지 양식", "", templateCopyNote)
+	p.label(labelX, y+rowStep, 124, "개인 일지")
+	personal := p.displayEdit(fieldX, y+rowStep, 544, s.PersonalTemplatePath, label).cue("선택 사항")
 	var clearPersonal *control
 	p.right(func() {
 		p.button(952, y+rowStep, 84, "찾아보기", false, func() {
@@ -131,8 +130,8 @@ func (p *page) preferences() {
 	})
 	personal.change = func() { clearPersonal.EnableWindow(personal.value() != "") }
 	personal.change()
-	p.label(labelX, y+rowStep+validationStep, 124, "회사 템플릿 (.xlsx)")
-	company := p.displayEdit(fieldX, y+rowStep+validationStep, 544, s.CompanyTemplatePath, label).cue("일일 업무 보고 엑셀 양식")
+	p.label(labelX, y+rowStep+validationStep, 124, "회사 일지")
+	company := p.displayEdit(fieldX, y+rowStep+validationStep, 544, s.CompanyTemplatePath, label).cue("회사 양식 선택")
 	p.right(func() {
 		p.button(952, y+rowStep+validationStep, 84, "찾아보기", false, func() {
 			if v := p.pickFile("회사 템플릿 선택", company.value(), "Excel 통합 문서 (*.xlsx)", "*.xlsx"); v != "" {
@@ -142,7 +141,7 @@ func (p *page) preferences() {
 		p.button(1044, y+rowStep+validationStep, 72, "검사", false, func() {
 			path := company.value()
 			if path == "" {
-				p.warn(ko("회사 템플릿(.xlsx) 파일을 먼저 선택해 주세요."))
+				p.warn(ko("회사 양식을 선택해 주세요."))
 				return
 			}
 			p.progress("템플릿 검사 중…")
@@ -161,45 +160,31 @@ func (p *page) preferences() {
 
 	// Report folders and file names are fixed; only the author details vary.
 	y += 166 + cardGap
-	p.card(cardX, y, cardW, 158)
-	p.cardHead(cardX, y, cardW, "작성 정보", authorHint, "")
+	p.card(cardX, y, cardW, 112)
+	p.cardHead(cardX, y, cardW, "작성 정보", "", "")
 	p.label(labelX, y+rowStep, 124, "작성자")
-	var author, hire, count, mode *control
+	var author, hire *control
 	p.left(func() {
 		author = p.edit(fieldX, y+rowStep, 240, fieldH, s.AuthorName).cue("이름")
 		p.label(668, y+rowStep, 80, "입사일")
 		hire = p.dateEdit(752, y+rowStep, 170, s.HireDate)
-		p.label(labelX, y+rowStep+validationStep, 124, "일수 계산")
-		count = p.combo(fieldX, y+rowStep+validationStep, 240, []string{"달력일", "영업일 (월~금)"}, 0)
-		p.label(668, y+rowStep+validationStep, 80, "오늘 D열")
-		mode = p.combo(752, y+rowStep+validationStep, 240, []string{"시간대 (오전/오후/종일)", "진행 상태"}, 0)
 	})
-	if s.DayCountMode == "business" {
-		count.choose(1)
-	}
-	if s.CompanyTodayColDMode == "status" {
-		mode.choose(1)
-	}
 
 	// AI
 	p.group = groupAI
 	var labels []string
 	selected := 0
 	for i, option := range aiProviders {
-		labels = append(labels, option.name+" — "+option.modelName+" (추론 "+levelKO(option.level)+")")
+		labels = append(labels, option.modelName)
 		if s.AIProvider == option.id {
 			selected = i
 		}
 	}
 	y = cardTop
-	p.card(cardX, y, cardW, 146)
-	p.cardHead(cardX, y, cardW, "공급사 및 모델", "일지 초안 작성에 사용", "")
-	p.label(labelX, y+rowStep, 124, "AI 공급사")
+	p.card(cardX, y, cardW, 100)
+	p.cardHead(cardX, y, cardW, "AI 서비스", "선택한 AI의 키가 필요합니다.", "")
+	p.label(labelX, y+rowStep, 124, "사용할 AI")
 	provider := p.combo(fieldX, y+rowStep, 716, labels, selected)
-	model := field(y+2*rowStep, "모델 · 추론 수준", aiProviders[selected].modelLabel(), co.ES_READONLY)
-	provider.change = func() {
-		model.set(aiProviders[provider.index()].modelLabel())
-	}
 	// Refresh untouched fields even when another field has an unsaved edit.
 	p.refreshSettings = func() {
 		v := p.settings
@@ -212,22 +197,15 @@ func (p *page) preferences() {
 		update(hire, s.HireDate, v.HireDate)
 		update(personal, s.PersonalTemplatePath, v.PersonalTemplatePath)
 		update(company, s.CompanyTemplatePath, v.CompanyTemplatePath)
-		choose := func(c *control, old, current string, options []string) {
-			if old != current && c.index() == slices.Index(options, old) {
-				if i := slices.Index(options, current); i >= 0 {
-					c.choose(i)
-				}
+		ids := aiProviderIDs()
+		if s.AIProvider != v.AIProvider && provider.index() == slices.Index(ids, s.AIProvider) {
+			if i := slices.Index(ids, v.AIProvider); i >= 0 {
+				provider.choose(i)
 			}
-		}
-		choose(count, s.DayCountMode, v.DayCountMode, dayCountModes)
-		choose(mode, s.CompanyTodayColDMode, v.CompanyTodayColDMode, columnDModes)
-		choose(provider, s.AIProvider, v.AIProvider, aiProviderIDs())
-		if s.AIProvider != v.AIProvider {
-			provider.change()
 		}
 		s = v
 	}
-	y += 146 + cardGap
+	y += 100 + cardGap
 	p.card(cardX, y, cardW, 172)
 	p.text(cardX+cardPad, y+14, 20, 22, "\ue72e", fontGlyph, labelInk) // Lock
 	p.title(cardX+cardPad+22, y+14, 300, "API 키")
@@ -241,7 +219,7 @@ func (p *page) preferences() {
 	p.caption(fieldX, y+3*rowStep-4, 716, 20, apiKeyPrivacy)
 
 	p.group = groupSync
-	server, email, syncAuto, bucket, archive := p.syncPreferences(personal, company)
+	server, email, archive := p.syncPreferences(personal, company)
 
 	// 연동: one Flow card. The address and key rows apply only to direct calls.
 	p.group = groupLinks
@@ -250,19 +228,18 @@ func (p *page) preferences() {
 	direct := func() bool { return flowMode != nil && modes[max(flowMode.index(), 0)] == domain.FlowDirect }
 	pocket := func() bool { return !direct() }
 	y = cardTop
-	p.when(pocket, func() { p.card(cardX, y, cardW, 146) })
-	p.when(direct, func() { p.card(cardX, y, cardW, 3*rowStep+validationStep+fieldH+20) })
-	p.cardHead(cardX, y, cardW, "Flow", "업무 게시와 일정 연동", flowTip)
+	p.when(pocket, func() { p.card(cardX, y, cardW, 100) })
+	p.when(direct, func() { p.card(cardX, y, cardW, 2*rowStep+validationStep+fieldH+20) })
+	p.cardHead(cardX, y, cardW, "Flow", "", flowTip)
 	p.label(labelX, y+rowStep, 124, "연동 방식")
 	flowMode = p.combo(fieldX, y+rowStep, 716, []string{"PocketBase 서버", "PC 직접 호출", "사용 안 함"}, max(0, slices.Index(modes, s.FlowMode)))
 	flowMode.change = p.reshow
-	project := field(y+2*rowStep, "기본 프로젝트", s.FlowDefaultProject).cue("게시 대상 프로젝트 · 항목별로 변경할 수 있습니다")
 	var flowURL *control
 	p.when(direct, func() {
 		// The address may get an inline validation caption.
-		flowURL = field(y+3*rowStep, "Flow 기본 URL", s.FlowBaseURL).cue("보안 연결 주소 (https://)")
-		p.label(labelX, y+3*rowStep+validationStep, 124, "Flow API 키")
-		keys = append(keys, p.secretField(y+3*rowStep+validationStep, platform.FlowToken))
+		flowURL = field(y+2*rowStep, "Flow 기본 URL", s.FlowBaseURL).cue("보안 연결 주소 (https://)")
+		p.label(labelX, y+2*rowStep+validationStep, 124, "Flow API 키")
+		keys = append(keys, p.secretField(y+2*rowStep+validationStep, platform.FlowToken))
 	})
 	refresh := p.refresh
 	p.refresh = func() {
@@ -299,15 +276,13 @@ func (p *page) preferences() {
 		notes++
 	}
 	y = cardTop
-	p.card(cardX, y, cardW, 230+notes*22)
-	p.cardHead(cardX, y, cardW, "버전 및 자동 업데이트", "서명을 확인한 뒤 설치", "")
+	p.card(cardX, y, cardW, 184+notes*22)
+	p.cardHead(cardX, y, cardW, "업데이트", "", "")
 	p.label(labelX, y+rowStep, 124, "현재 버전")
 	p.text(fieldX, y+rowStep, 300, fieldH, "v"+strings.TrimPrefix(p.version, "v"), fontBodyBold, ink)
-	repo := field(y+2*rowStep, "GitHub 저장소", domain.NormalizeUpdateRepository(s.UpdateRepository))
-	repo.cue(domain.DefaultUpdateRepository)
-	auto := p.check(fieldX, y+139, 420, "시작할 때 자동으로 새 버전 확인", s.AutoCheckUpdates)
-	check := p.button(fieldX, y+176, 124, updateCheck, false, func() { p.checkUpdate(repo.value(), false) })
-	install := p.button(fieldX+132, y+176, 124, updateInstall, false, func() {
+	auto := p.check(fieldX, y+93, 420, "시작할 때 자동으로 새 버전 확인", s.AutoCheckUpdates)
+	check := p.button(fieldX, y+130, 124, updateCheck, false, func() { p.checkUpdate(p.settings.UpdateRepository, false) })
+	install := p.button(fieldX+132, y+130, 124, updateInstall, false, func() {
 		if run := p.activeUpdate; run != nil {
 			if run.install && !run.applying {
 				run.cancel()
@@ -315,10 +290,10 @@ func (p *page) preferences() {
 			}
 			return
 		}
-		p.checkUpdate(repo.value(), true)
+		p.checkUpdate(p.settings.UpdateRepository, true)
 	})
-	p.dynamic(fieldX+272, y+176, 444, fieldH, fontCaption, labelInk, 0, func() string { return p.updateStatus })
-	note := y + 224
+	p.dynamic(fieldX+272, y+130, 444, fieldH, fontCaption, labelInk, 0, func() string { return p.updateStatus })
+	note := y + 178
 	if p.UpdateKey == "" {
 		p.caption(fieldX, note, 716, 20, updateNoKey)
 		note += 22
@@ -333,10 +308,10 @@ func (p *page) preferences() {
 			StartWithWindows: startup.checked(), CloseToTray: closeTray.checked(),
 			PersonalTemplatePath: personal.value(), CompanyTemplatePath: company.value(),
 			AuthorName: author.value(), HireDate: hire.value(),
-			SyncEnabled: syncAuto.checked(), AutoUploadS3: archive.checked(),
-			S3Bucket: bucket.value(), PocketBaseURL: server.value(), PocketBaseEmail: email.value(),
-			FlowBaseURL: flowURL.value(), FlowDefaultProject: project.value(),
-			UpdateRepository: repo.value(), AutoCheckUpdates: auto.checked(),
+			AutoUploadS3:  archive.checked(),
+			PocketBaseURL: server.value(), PocketBaseEmail: email.value(),
+			FlowBaseURL:      flowURL.value(),
+			AutoCheckUpdates: auto.checked(),
 		}
 		pick := func(c *control, options []string) string {
 			if i := c.index(); i >= 0 && i < len(options) {
@@ -344,7 +319,6 @@ func (p *page) preferences() {
 			}
 			return ""
 		}
-		f.DayCountMode, f.CompanyTodayColDMode = pick(count, dayCountModes), pick(mode, columnDModes)
 		f.AIProvider, f.FlowMode = pick(provider, aiProviderIDs()), pick(flowMode, modes)
 		for _, k := range keys {
 			f.SecretEdits = f.SecretEdits || k.edited()
@@ -355,7 +329,7 @@ func (p *page) preferences() {
 	// point at.
 	inputs := map[string]*control{
 		"AuthorName": author, "HireDate": hire,
-		"S3Bucket": bucket, "PocketBaseURL": server, "PocketBaseEmail": email,
+		"PocketBaseURL": server, "PocketBaseEmail": email,
 		"PersonalTemplatePath": personal, "CompanyTemplatePath": company,
 		"FlowBaseURL": flowURL,
 	}
@@ -421,6 +395,16 @@ func (p *page) preferences() {
 		}
 	}
 	p.onEdit = func(c *control) {
+		// A first key selects its service in the visible combo. Never replace
+		// a configured choice, or switch services on a sync or a key deletion.
+		for i, key := range keys[:len(aiProviders)] {
+			if c == key.input && key.edited() && !key.clearing {
+				active := keys[max(0, provider.index())]
+				if active.length == 0 && !active.edited() {
+					provider.choose(i)
+				}
+			}
+		}
 		if c != nil && c.invalid {
 			c.invalid, c.invalidText = false, ""
 			p.invalidateFrame(c)
@@ -471,12 +455,9 @@ func (p *page) preferences() {
 				return refuse(ko(bad.Msg), inputs[bad.Field], bad.Field, true)
 			}
 			next := p.settings
-			next.SyncEnabled = form.SyncEnabled
-			next.S3Bucket = form.S3Bucket
 			next.AutoUploadS3 = form.AutoUploadS3
 			next.FlowMode = modes[max(flowMode.index(), 0)]
 			next.FlowBaseURL = form.FlowBaseURL
-			next.FlowDefaultProject = form.FlowDefaultProject
 			next.PocketBaseURL = domain.NormalizePocketBaseURL(form.PocketBaseURL)
 			next.PocketBaseEmail = form.PocketBaseEmail
 			if p.syncStatus.LoggedIn && (next.PocketBaseURL != p.settings.PocketBaseURL || next.PocketBaseEmail != p.settings.PocketBaseEmail) {
@@ -514,15 +495,15 @@ func (p *page) preferences() {
 			case 1:
 				return fail(ko(companyTemplateMissing), company, "CompanyTemplatePath")
 			}
-			next.DayCountMode = form.DayCountMode
-			next.CompanyTodayColDMode = form.CompanyTodayColDMode
 			next.AIProvider = aiProviders[max(provider.index(), 0)].id
 			next.AIModel = domain.ModelForProvider(next.AIProvider)
-			next.UpdateRepository = domain.NormalizeUpdateRepository(form.UpdateRepository)
 			next.AutoCheckUpdates = form.AutoCheckUpdates
 			creds := platform.Credentials{Store: p.store}
 			// Stored credentials may include environment fallbacks. Only send
 			// a provider when the user explicitly entered or cleared its key.
+			// A later credential or settings write may fail after a key has
+			// already been deleted. Reflect the persisted state even then.
+			defer p.refreshKeyAccess()
 			var updates syncengine.KeysUpdate
 			for i, target := range []**string{&updates.OpenAI, &updates.Gemini, &updates.Flow} {
 				value, err := keys[i].save(creds)
@@ -548,10 +529,15 @@ func (p *page) preferences() {
 			}); err != nil {
 				return fail(step("설정을 저장하지 못했습니다.", err), nil, "")
 			}
-			if next.FlowMode != p.settings.FlowMode || next.FlowBaseURL != p.settings.FlowBaseURL || updates.Flow != nil {
+			flowChanged := next.FlowMode != p.settings.FlowMode || next.FlowBaseURL != p.settings.FlowBaseURL || updates.Flow != nil
+			if flowChanged {
 				p.discard(flowTab)
 			}
 			p.settings = next
+			p.refreshKeyAccess()
+			if flowChanged {
+				p.pollMeetings()
+			}
 			p.settingsSavedAt = time.Now()
 			// Superseded copies go only after the new paths are saved. Failure
 			// leaves an unused file behind and is not worth interrupting the save.
@@ -575,7 +561,6 @@ func (p *page) preferences() {
 			run := p.activeUpdate
 			installing := run != nil && run.install
 			check.EnableWindow(!p.Isolated && run == nil)
-			repo.EnableWindow(run == nil)
 			save.EnableWindow(!installing)
 			if installing {
 				install.set(updateCancel)
@@ -633,14 +618,17 @@ func mergeSyncedSettings(next *domain.AppSettings, shown, current domain.AppSett
 	if next.HireDate == shown.HireDate {
 		next.HireDate = current.HireDate
 	}
-	if next.DayCountMode == shown.DayCountMode {
-		next.DayCountMode = current.DayCountMode
-	}
-	if next.CompanyTodayColDMode == shown.CompanyTodayColDMode {
-		next.CompanyTodayColDMode = current.CompanyTodayColDMode
-	}
+	// The compact form never edits these options. Preserve the current
+	// account, export and integration preferences, including legacy values.
+	next.DayCountMode = current.DayCountMode
+	next.CompanyTodayColDMode = current.CompanyTodayColDMode
+	next.SyncEnabled = current.SyncEnabled
+	next.S3Bucket = current.S3Bucket
+	next.FlowDefaultProject = current.FlowDefaultProject
+	next.UpdateRepository = current.UpdateRepository
 	if next.AIProvider == shown.AIProvider {
-		next.AIProvider, next.AIModel = current.AIProvider, current.AIModel
+		next.AIProvider = current.AIProvider
+		next.AIModel = domain.ModelForProvider(next.AIProvider)
 	}
 	if next.PersonalTemplatePath == shown.PersonalTemplatePath {
 		next.PersonalTemplatePath = current.PersonalTemplatePath
@@ -651,9 +639,7 @@ func mergeSyncedSettings(next *domain.AppSettings, shown, current domain.AppSett
 	next.AlarmEscalateMinutes = current.AlarmEscalateMinutes
 }
 
-// checkUpdate runs a manual check or install with the repository in the form.
-// A repository the user typed is kept right away, so it is not lost when the
-// app restarts before the settings page is saved.
+// checkUpdate keeps the configured repository across an update restart.
 func (a *app) checkUpdate(repo string, install bool) {
 	if a.activeUpdate != nil {
 		return

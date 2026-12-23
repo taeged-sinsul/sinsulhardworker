@@ -31,6 +31,7 @@ const (
 	reconcileMain     = co.WM_APP + 4
 	saveTimer         = 1
 	presentationTimer = 2
+	noticeTimer       = 3
 	flowTab           = 3
 	linksTab          = 4
 	historyTab        = 5
@@ -40,9 +41,11 @@ const (
 )
 
 // Default restored window size in DIP, clamped to the monitor work area.
-const windowW, windowH = 1180, 740
+const windowW, windowH = 1420, 800
 
 type app struct {
+	keyMissing          bool
+	keyEpoch            uint64
 	syncStatus          domain.SyncStatus
 	syncBusy, restoring bool
 	Options
@@ -64,26 +67,30 @@ type app struct {
 	pages                         [reviewTab + 1]*page
 	byHandle                      map[win.HWND]*control
 	pending                       []domain.WorkItem
-	opened                        int64
-	popupIndex                    int
-	overdue, trayAdded, locked    bool
-	tracking                      bool
-	note                          *control
-	dirty, loading, busy          bool
-	activeUpdate                  *updateRun
-	updateStatus                  string
-	draft                         *dual.DualDraft
-	review                        *reviewForm
-	testTitle                     string
-	err                           error
-	ctx                           context.Context
-	cancel                        context.CancelFunc
-	workers                       sync.WaitGroup
-	queueMu                       sync.Mutex
-	queue                         []func()
-	wakePosted                    bool
-	flowRefreshAt                 time.Time // last SSE-driven Flow reload
-	flowRefreshQueued             bool      // a trailing SSE reload is scheduled
+
+	meetingWatch         meetingWatch
+	meetingQueue         []domain.WorkItem
+	previewed            map[int64]time.Time // pre-alerts hidden until their actual due time
+	visibleNotice        noticeKey
+	noticeUntil          time.Time
+	trayAdded, locked    bool
+	tracking             bool
+	note                 *control
+	dirty, loading, busy bool
+	activeUpdate         *updateRun
+	updateStatus         string
+	draft                *dual.DualDraft
+	review               *reviewForm
+	testTitle            string
+	err                  error
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	workers              sync.WaitGroup
+	queueMu              sync.Mutex
+	queue                []func()
+	wakePosted           bool
+	flowRefreshAt        time.Time // last SSE-driven Flow reload
+	flowRefreshQueued    bool      // a trailing SSE reload is scheduled
 	// dialog answers confirm and ask instead of a message box. Tests set it.
 	dialog func(text string, buttons co.MB) co.ID
 
@@ -242,7 +249,7 @@ func Run(name, version string, s *sqlite.Store, settings domain.AppSettings, opt
 	if err != nil {
 		return err
 	}
-	a.main, err = a.create(name, a.mainProc, co.WS_OVERLAPPEDWINDOW&^co.WS_THICKFRAME|co.WS_CLIPCHILDREN, 0, 0)
+	a.main, err = a.create(name, a.mainProc, co.WS_OVERLAPPEDWINDOW|co.WS_CLIPCHILDREN, 0, 0)
 	if err != nil {
 		return err
 	}
@@ -300,20 +307,14 @@ func Run(name, version string, s *sqlite.Store, settings domain.AppSettings, opt
 		return err
 	}
 	defer platform.UnregisterSessionNotification(a.main)
-	a.scheduler = alarm.New(s, windowClock{a}, time.Duration(settings.AlarmEscalateMinutes)*time.Minute, alarm.Callbacks{
-		Due: func(e alarm.DueEvent) {
-			if a.opened == e.Item.ID {
-				a.opened = 0
-			}
-		},
-		Escalation: func(e alarm.EscalationEvent) { a.overdue = true },
-		Error:      func(err error) { a.fault(step("알림 일정을 갱신하지 못했습니다.", err)) },
-	})
-	defer a.scheduler.Stop()
+	a.locked = platform.SessionLocked()
+	a.keyMissing = !HasAIKey(s, settings)
 	a.initSync()
-	// Record exports whose files were saved before a crash or a failed
-	// history write.
-	a.reconcileExports()
+	if !a.keyMissing {
+		a.startReminders()
+	}
+	defer a.stopReminders()
+
 	a.reconcile()
 	if !options.Hidden || !a.trayAdded {
 		a.open()
@@ -449,11 +450,15 @@ func (a *app) open() {
 func (a *app) navigate(tab int) { a.navigateGroup(tab, 0) }
 
 func (a *app) navigateGroup(tab, group int) {
-	if !a.flush() {
+	if !a.flush() && !(a.keyMissing && tab == settingsTab) {
 		return
 	}
 	if tab != a.tab && !a.leaveSettings() {
 		return
+	}
+	// Saving preferences while leaving this page can revoke the key.
+	if a.keyMissing && tab != settingsTab {
+		tab, group = settingsTab, groupAI
 	}
 	if p := a.pages[a.tab]; p != nil {
 		for _, c := range p.controls {
@@ -499,7 +504,6 @@ func (a *app) exit() {
 func (a *app) hide() {
 	a.flush()
 	a.dropToast()
-	a.opened = 0
 	a.main.ShowWindow(co.SW_HIDE)
 	a.refresh()
 }

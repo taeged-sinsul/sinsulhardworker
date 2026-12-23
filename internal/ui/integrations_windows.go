@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -40,14 +39,14 @@ func (p *page) integrations() {
 		p.refresh()
 	}
 	p.with(anchorAuto, span{contentL, contentR}, func() {
-		tabs = p.tabBar(248, 64, 888, []string{"시그널 · Flow", "관리 파일 (S3)", "활동 로그"}, []int{126, 132, 96}, p.selectGroup)
+		tabs = p.tabBar(248, 64, 888, []string{"받은 알림", "클라우드", "활동 로그"}, []int{104, 96, 96}, p.selectGroup)
 	})
 	tabs[0].selected = true
 	p.group = 1
 	p.active = 1
 	inbox := p.inbox()
 	p.group = 2
-	files := p.managedFiles()
+	files := p.cloudArchive()
 	p.group = 3
 	logs := p.activity()
 	p.refresh = func() { []func(){inbox, files, logs}[p.active-1]() }
@@ -59,7 +58,7 @@ func (p *page) integrations() {
 // and the result is a success toast (msg) or a fault toast. An empty progress
 // keeps a background reload quiet; an empty msg reports nothing on success.
 func (p *page) perform(progress string, work func(context.Context) (string, error), done func(), onErr func(error)) {
-	if p.linkBusy {
+	if p.keyMissing || p.linkBusy {
 		return
 	}
 	owner, group := p.tab, p.active
@@ -108,7 +107,7 @@ func (p *page) perform(progress string, work func(context.Context) (string, erro
 	})
 }
 
-func (p *page) directFlow(s domain.AppSettings) *flow.DirectClient {
+func (p *app) directFlow(s domain.AppSettings) *flow.DirectClient {
 	return &flow.DirectClient{BaseURL: s.FlowBaseURL, ItemsPath: "/items", PublishPath: "/publish", Credentials: platform.Credentials{Store: p.store}}
 }
 
@@ -129,24 +128,27 @@ func signalEntry(sig domain.Signal) inboxEntry {
 	}
 	label := map[string]string{"done": "완료", "dismissed": "무시"}[sig.Status]
 	if label == "" {
-		label = "시그널"
+		label = "서버"
+		if sig.SignalType == pbclient.SignalTypeWatcherMatch {
+			label = "게시판"
+		}
 	}
 	return inboxEntry{id: "signal:" + sig.ID, label: label, title: sig.Title, body: body, project: sig.TargetProject, url: sig.SourceURL, sig: sig}
 }
 
 func (p *page) inbox() func() {
 	p.card(248, 116, 316, 534)
-	p.title(266, 134, 270, "받은 항목")
+	p.title(266, 134, 270, "게시판 · Flow")
 	list := p.list(266, 172, 280, 396, []string{"구분", "제목"}, 76, 0)
 	list.empty = "받은 항목이 없습니다"
 	p.card(580, 116, 556, 534)
-	p.title(600, 134, 300, "상세 내용 · 초안 편집")
+	p.title(600, 134, 300, "메모 · 초안")
 	p.label(600, 172, 88, "제목")
 	title := p.edit(694, 172, 422, fieldH, "").cue("회의 또는 공지 제목")
 	p.label(600, 218, 88, "프로젝트")
 	project := p.edit(694, 218, 422, fieldH, p.settings.FlowDefaultProject).cue("게시 대상 프로젝트")
 	body := p.edit(600, 266, 516, 244, "")
-	p.caption(600, 520, 516, 24, "초안 작성 시 선택한 AI 공급사로 내용을 보냅니다. 게시 전에 검토해 주세요.")
+	p.caption(600, 520, 516, 24, "초안 작성 시 메모를 AI에 전송합니다.")
 	var rows []inboxEntry
 	var events []flow.Item
 	var current inboxEntry
@@ -166,16 +168,16 @@ func (p *page) inbox() func() {
 			load(rows[i])
 		}
 	}
-	p.button(266, 594, 130, "워처 실행", false, func() {
+	watch := p.button(266, 594, 130, "게시판 확인", false, func() {
 		if p.Engine == nil {
 			return
 		}
-		p.perform("워처 실행 중…", func(ctx context.Context) (string, error) {
+		p.perform("게시판 확인 중…", func(ctx context.Context) (string, error) {
 			runErr := p.Engine.RunWatchers(ctx)
 			_, err := p.Engine.PullSignals(ctx)
-			return "워처 실행을 마쳤습니다.", errors.Join(runErr, err)
+			return "게시판을 확인했습니다.", errors.Join(runErr, err)
 		}, nil, nil)
-	}).EnableWindow(p.Engine != nil)
+	})
 	p.button(406, 594, 140, "새로고침", false, func() {
 		s := p.settings
 		var next []flow.Item
@@ -196,7 +198,7 @@ func (p *page) inbox() func() {
 		}, func() { events = next }, func(err error) { list.failed(err) })
 	})
 	// 게시 is the one primary action of this view; drafting and copying help.
-	p.button(600, 560, 134, "AI 초안 작성", false, func() {
+	p.button(600, 560, 134, "AI 초안", false, func() {
 		s, entry := p.settings, current
 		in := ai.AssistRequest{Title: title.value(), RawNotes: body.value(), Kind: ai.MeetingMinutes, SourceURL: entry.url}
 		if in.Title == "" && in.RawNotes == "" {
@@ -235,16 +237,16 @@ func (p *page) inbox() func() {
 			}
 		}, nil)
 	})
-	p.button(744, 560, 142, "클립보드 복사", false, func() {
+	p.button(744, 560, 142, "복사", false, func() {
 		text := body.text()
 		p.perform("복사 중…", func(context.Context) (string, error) {
 			return "클립보드에 복사했습니다.", copyText(p.main, text)
 		}, nil, nil)
 	})
-	attachment = p.button(896, 560, 150, "첨부파일 저장", false, func() {
+	attachment = p.button(896, 560, 150, "첨부 저장", false, func() {
 		// Attachments always go to <data>/attachments; no folder is asked for.
 		sig, bucket, dir := current.sig, p.settings.S3Bucket, domain.PathsFor(p.DataDir).AttachmentsDir()
-		p.perform("첨부파일 저장 중…", func(ctx context.Context) (string, error) {
+		p.perform("첨부 저장 중…", func(ctx context.Context) (string, error) {
 			return attachmentsSaved + "  ·  " + dir, p.saveAttachments(ctx, sig, bucket, dir)
 		}, nil, nil)
 	})
@@ -288,6 +290,7 @@ func (p *page) inbox() func() {
 		})
 	})
 	return func() {
+		watch.EnableWindow(!p.Isolated && p.Engine != nil && p.Engine.LoggedIn())
 		publish.EnableWindow(!p.Isolated && p.Engine != nil && p.settings.FlowMode != domain.FlowDisabled)
 		signals, err := p.store.ListSignals()
 		if err != nil {
@@ -387,15 +390,6 @@ func (p *page) saveAttachments(ctx context.Context, sig domain.Signal, bucket, d
 	return nil
 }
 
-// insideDir reports whether path is dir or lies below it.
-func insideDir(dir, path string) bool {
-	if dir == "" || path == "" || !filepath.IsAbs(path) {
-		return false
-	}
-	rel, err := filepath.Rel(dir, path)
-	return err == nil && filepath.IsLocal(rel)
-}
-
 // createNew creates path exclusively. When the name is taken it tries
 // name_2.ext, name_3.ext and so on, so an existing file is never replaced.
 func createNew(path string) (*os.File, error) {
@@ -406,207 +400,6 @@ func createNew(path string) (*os.File, error) {
 		}
 	}
 	return nil, fmt.Errorf("no free file name for %s", path)
-}
-
-func (p *page) managedFiles() func() {
-	p.card(248, 116, 316, 534)
-	p.title(266, 134, 276, "관리 파일")
-	list := p.list(266, 172, 280, 396, []string{"이름", "버전"}, 180, 0)
-	list.empty = "등록한 파일이 없습니다"
-	p.card(580, 116, 556, 534)
-	p.title(600, 134, 420, "파일 등록 · 편집")
-	p.label(600, 184, 98, "이름")
-	name := p.edit(704, 184, 412, fieldH, "").cue(cueFileName)
-	p.label(600, 236, 98, "로컬 파일")
-	local := p.edit(704, 236, 310, fieldH, "").cue("비워 두면 내려받을 때 자동 지정")
-	p.right(func() {
-		p.button(1024, 236, 92, "찾아보기", false, func() {
-			if path := p.pickFile("관리 파일 선택", local.value(), "업무 문서", "*.xlsx;*.docx;*.pdf;*.csv;*.md;*.txt"); path != "" {
-				local.set(path)
-			}
-		})
-	})
-	p.label(600, 288, 98, "S3 키")
-	key := p.edit(704, 288, 412, fieldH, "").cue("예: files/bidding.xlsx")
-	p.label(600, 340, 98, "연결 루틴")
-	link := p.combo(704, 340, 412, []string{"연결 안 함"}, 0)
-	p.caption(600, 398, 516, 24, "파일을 수정한 뒤에는 저장하고 프로그램을 닫은 다음 업로드해 주세요.")
-	var files []domain.ManagedFile
-	var ids []int64
-	var current domain.ManagedFile
-	var up, down, del *control
-	// Downloads land only in <data>/managed; a picked file elsewhere is only
-	// read as an upload source and is never replaced.
-	paths := domain.PathsFor(p.DataDir)
-	fill := func(f domain.ManagedFile) {
-		f.LocalPath = paths.ResolveLocal(f.LocalPath)
-		current = f
-		name.set(f.Name)
-		local.set(f.LocalPath)
-		key.set(f.S3Key)
-		index := 0
-		for i, id := range ids {
-			if id == f.LinkedRoutineID {
-				index = i
-			}
-		}
-		link.choose(index)
-		del.EnableWindow(f.ID != 0)
-		for _, c := range []*control{up, down} {
-			c.EnableWindow(f.ID != 0 && p.Engine != nil)
-		}
-	}
-	list.change = func() {
-		if i := list.selectedRow(); i >= 0 && i < len(files) {
-			fill(files[i])
-		}
-	}
-	p.button(266, 594, 140, "+ 새 파일", false, func() { list.selectRow(-1); fill(domain.ManagedFile{}) })
-	form := func() domain.ManagedFile {
-		f := current
-		f.Name, f.LocalPath, f.S3Key = name.value(), local.value(), key.value()
-		if i := link.index(); i >= 0 && i < len(ids) {
-			f.LinkedRoutineID = ids[i]
-		}
-		return f
-	}
-	syncFile := func(upload bool) {
-		f := current
-		if f.ID == 0 || p.Engine == nil {
-			return
-		}
-		if form() != f {
-			p.warn(ko("변경한 파일 정보를 먼저 저장해 주세요."))
-			return
-		}
-		// A previous download can still exist after the upload source changed.
-		if !upload && !p.confirm("데이터 폴더에 최신본을 내려받습니다. 기존 관리 사본에서 업로드하지 않은 변경 내용은 사라집니다. 계속할까요?") {
-			return
-		}
-		p.perform("파일 동기화 중…", func(ctx context.Context) (string, error) {
-			if upload {
-				return "수정본을 업로드했습니다.", p.Engine.SyncManagedFileUp(ctx, f.ID)
-			}
-			if err := p.Engine.SyncManagedFileDown(ctx, f.ID); err != nil {
-				return "", err
-			}
-			saved, err := p.store.GetManagedFile(f.ID)
-			if err != nil {
-				return "", err
-			}
-			target := paths.ResolveLocal(saved.LocalPath)
-			if !insideDir(paths.ManagedDir(), target) {
-				return "", ko(managedOutside)
-			}
-			switch strings.ToLower(filepath.Ext(target)) {
-			case ".xlsx", ".docx", ".pdf", ".csv", ".txt", ".md":
-			default:
-				return "", ko("내려받았습니다. 이 형식은 폴더에서 직접 열어 주세요.")
-			}
-			path, err := windows.UTF16PtrFromString(target)
-			if err != nil {
-				return "", err
-			}
-			return "최신본을 열었습니다.", windows.ShellExecute(0, nil, path, nil, nil, 1)
-		}, func() {
-			p.triggerSync()
-			if current.ID == f.ID && form() == f {
-				if updated, err := p.store.GetManagedFile(f.ID); err == nil {
-					fill(updated)
-				}
-			}
-		}, nil)
-	}
-	down = p.button(600, 528, 146, "최신본 열기", false, func() { syncFile(false) })
-	up = p.button(756, 528, 172, "수정본 S3 업로드", false, func() { syncFile(true) })
-	del = p.danger(600, 594, 90, "삭제", func() {
-		if p.linkBusy || current.ID == 0 || !p.confirm("관리 목록에서 삭제할까요? 로컬 파일과 S3 원본은 유지됩니다.") {
-			return
-		}
-		if err := p.store.DeleteManagedFile(current.ID); err != nil {
-			p.warn(err)
-			return
-		}
-		fill(domain.ManagedFile{})
-		p.triggerSync()
-		p.refresh()
-		p.success("목록에서 삭제했습니다.")
-	})
-	p.right(func() {
-		p.button(1016, 594, 100, "저장", true, func() {
-			if p.linkBusy {
-				return
-			}
-			f := form()
-			if f.Name == "" {
-				p.warn(ko("파일 이름을 입력해 주세요."))
-				return
-			}
-			if err := pbclient.ValidateS3Key(f.S3Key); err != nil {
-				p.warn(err)
-				return
-			}
-			if f.LocalPath != "" && !filepath.IsAbs(f.LocalPath) {
-				p.warn(ko("로컬 파일은 전체 경로를 입력해 주세요."))
-				return
-			}
-			if f.LogicalKey == "" {
-				f.LogicalKey = rand.Text()
-			}
-			if f.S3Key != current.S3Key {
-				f.SHA256 = ""
-				f.Version = 0
-			}
-			id, err := p.store.SaveManagedFile(f)
-			if err != nil {
-				p.warn(err)
-				return
-			}
-			saved, err := p.store.GetManagedFile(id)
-			if err != nil {
-				p.warn(err)
-				return
-			}
-			fill(saved)
-			p.triggerSync()
-			p.refresh()
-			p.success("관리 파일을 저장했습니다.")
-		})
-	})
-	fill(domain.ManagedFile{})
-	return func() {
-		linked := form().LinkedRoutineID
-		rules, err := p.store.RoutineRules()
-		if err != nil {
-			p.fault(err)
-			return
-		}
-		names := []string{"연결 안 함"}
-		ids = []int64{0}
-		selected := 0
-		for _, r := range rules {
-			if r.ID == linked {
-				selected = len(ids)
-			}
-			names = append(names, r.Name)
-			ids = append(ids, r.ID)
-		}
-		link.options(names, selected)
-		files, err = p.store.ListManagedFiles()
-		if err != nil {
-			p.fault(err)
-			return
-		}
-		var cells [][]string
-		index := -1
-		for i, f := range files {
-			cells = append(cells, []string{f.Name, fmt.Sprint(f.Version)})
-			if f.ID == current.ID {
-				index = i
-			}
-		}
-		list.rows(cells, index)
-	}
 }
 
 func (p *page) activity() func() {
@@ -627,7 +420,7 @@ func (p *page) activity() func() {
 			}, nil, func(err error) { list.failed(err) })
 		})
 	})
-	labels := map[string]string{"signal": "시그널", "flow": "Flow", "s3": "S3", "alarm": "알림", "journal": "일지", "report": "보고서", "sync": "동기화", "system": "시스템", "ok": "성공", "error": "오류", "warn": "주의", "watcher_match": "워처 감지", "ack_done": "완료 확인", "ack_dismissed": "무시 확인", "ack_delivered": "수신 확인", "watcher_error": "워처 오류", "done": "완료", "dismissed": "무시", "save": "저장", "archive": "보관", "publish": "게시", "upload": "업로드", "download": "내려받기", "run": "실행", "ack": "확인", "emit": "발송"}
+	labels := map[string]string{"signal": "서버 알림", "flow": "Flow", "s3": "S3", "alarm": "알림", "journal": "일지", "report": "보고서", "sync": "동기화", "system": "시스템", "ok": "성공", "error": "오류", "warn": "주의", "watcher_match": "게시판 새 글", "ack_done": "완료 확인", "ack_dismissed": "무시 확인", "ack_delivered": "수신 확인", "watcher_error": "게시판 오류", "done": "완료", "dismissed": "무시", "save": "저장", "archive": "보관", "publish": "게시", "upload": "업로드", "download": "내려받기", "run": "실행", "ack": "확인", "emit": "발송"}
 	label := func(k string) string {
 		if v := labels[k]; v != "" {
 			return v

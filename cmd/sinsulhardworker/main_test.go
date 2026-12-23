@@ -12,6 +12,8 @@ import (
 
 	"github.com/xuri/excelize/v2"
 	"sinsulhardworker/internal/domain"
+	platform "sinsulhardworker/internal/platform/windows"
+	"sinsulhardworker/internal/store/sqlite"
 )
 
 func TestOneOffTimeFlags(t *testing.T) {
@@ -78,6 +80,24 @@ func TestIsolatedCLIExport(t *testing.T) {
 		flag.CommandLine = flag.NewFlagSet("test", flag.ContinueOnError)
 		os.Args = append([]string{"test", "--data-dir", paths.DataDir, "--smoke-test", "--template", template}, args...)
 		return run()
+	}
+	// The CLI must respect the same gate as the journal page.
+	if err := invoke(); err == nil || err.Error() != "설정에서 AI 키를 등록해 주세요." {
+		t.Fatalf("expected missing key error, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(paths.ReportsDir(), "daily.xlsx")); !os.IsNotExist(err) {
+		t.Fatal("export created without a key", err)
+	}
+	store, err := sqlite.Open(paths.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveErr := (platform.Credentials{Store: store}).Save(platform.OpenAIKey, []byte("isolated-test"))
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if saveErr != nil {
+		t.Fatal(saveErr)
 	}
 	if err := invoke(); err != nil {
 		t.Fatal(err)

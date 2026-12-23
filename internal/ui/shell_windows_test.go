@@ -19,6 +19,7 @@ import (
 	"github.com/rodrigocfd/windigo/win"
 
 	"sinsulhardworker/internal/domain"
+	platform "sinsulhardworker/internal/platform/windows"
 	"sinsulhardworker/internal/store/sqlite"
 )
 
@@ -96,6 +97,7 @@ func TestDesktopSilentLaunches(t *testing.T) {
 	check(t, err)
 	// Legacy tray choices are ignored: the icon is always shown.
 	check(t, store.UpdateSettings(func(v *domain.AppSettings) { v.TrayIcon, v.MinimizeToTray, v.CloseToTray = false, false, false }))
+	check(t, (platform.Credentials{Store: store}).Save(platform.OpenAIKey, []byte("isolated-test")))
 	check(t, store.Close())
 	cls := fmt.Sprintf("SinsulHardWorker-%.8x", sha256.Sum256([]byte(strings.ToLower(dir))))
 	cmd := exec.Command(exe, "--data-dir", dir, "--tray")

@@ -354,7 +354,11 @@ func (p *PBRemote) FlowCalendars(ctx context.Context, s Session) ([]flow.Calenda
 }
 
 func (p *PBRemote) FlowCalendarEvents(ctx context.Context, s Session, start, end time.Time) ([]flow.CalendarEvent, error) {
-	rows, err := p.client(s).FlowCalendarEvents(ctx, start, end, false)
+	return p.calendarEvents(ctx, s, start, end, false)
+}
+
+func (p *PBRemote) calendarEvents(ctx context.Context, s Session, start, end time.Time, refresh bool) ([]flow.CalendarEvent, error) {
+	rows, err := p.client(s).FlowCalendarEvents(ctx, start, end, refresh)
 	out := make([]flow.CalendarEvent, 0, len(rows))
 	for _, v := range rows {
 		event := flow.CalendarEvent{

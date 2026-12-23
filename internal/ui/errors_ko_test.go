@@ -281,7 +281,7 @@ func TestIntegrationErrorsKO(t *testing.T) {
 		status int
 		want   string
 	}{
-		{"s3/upload", 412, "콘솔"}, {"s3/upload", 409, "등록되지 않은"}, {"s3/upload", 413, "50"}, {"s3/download", 400, "키"}, {"signals/ack", 409, "시그널"}, {"watchers/run", 409, "워처"}, {"flow/items", 503, "연동"}, {"flow/publish", 412, "연동"},
+		{"s3/upload", 412, "콘솔"}, {"s3/upload", 409, "등록되지 않은"}, {"s3/upload", 413, "50"}, {"s3/download", 400, "키"}, {"signals/ack", 409, "알림"}, {"watchers/run", 409, "게시판"}, {"flow/items", 503, "연동"}, {"flow/publish", 412, "연동"},
 	} {
 		got := FriendlyErrorKO("", errors.Join(syncengine.ErrConflict, &pbclient.APIError{Path: "/api/shw/" + tc.path, Status: tc.status, Message: "private upstream response"}))
 		assertKorean(t, got)

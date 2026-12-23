@@ -220,3 +220,22 @@ func (s *Store) HistoryDates() ([]string, error) {
  UNION SELECT date(recorded/1000.0,'unixepoch','localtime') FROM journal ORDER BY 1 DESC`,
 		func(r scanner) (string, error) { var day string; err := r.Scan(&day); return day, err })
 }
+
+// DayReminders is a date-bounded agenda. Previously notified items remain
+// visible on their own day without carrying over as unfinished tasks.
+func (s *Store) DayReminders(day time.Time) ([]domain.WorkItem, error) {
+	start, end := domain.Day(day)
+	return s.items(active+" AND due_at>=? AND due_at<? ORDER BY due_at,id", start.UnixMilli(), end.UnixMilli())
+}
+
+// NoticeShown records delivery only. A concurrent sync may have rescheduled
+// or removed this reminder during the popup, so match the displayed version.
+func (s *Store) NoticeShown(i domain.WorkItem, at time.Time) error {
+	_, err := s.change(domain.EntityWorkItem, "acknowledge", `UPDATE work_items SET acknowledged_at=?,status='pending',snoozed_until=NULL
+ WHERE id=? AND deleted_at='' AND acknowledged_at IS NULL AND due_at=? AND remind_at IS ? AND snoozed_until IS ? AND `+active,
+		at.UnixMilli(), i.ID, stamp(i.DueAt), stamp(i.RemindAt), stamp(i.SnoozedUntil))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}

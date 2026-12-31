@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"sinsulhardworker/internal/domain"
 	"sinsulhardworker/internal/report/markdown"
 	"sinsulhardworker/internal/report/xlsx"
 )
@@ -36,7 +37,7 @@ type ImportResult struct {
 }
 
 // ImportJournals copies hand-written journals from a .zip or a single .md
-// file to {root}/YYYY-MM/YYYY-MM-DD.md, where the next draft finds them. It
+// file to {root}/개인일지/YYYY-MM/YYYY-MM-DD.md, where the next draft finds them. It
 // never overwrites. Importing the same file again returns the same results,
 // so an interrupted import can be repeated.
 func ImportJournals(root, source string) (*ImportResult, error) {
@@ -68,7 +69,7 @@ func ImportJournals(root, source string) (*ImportResult, error) {
 	res := &ImportResult{}
 	for _, date := range dates {
 		data := files[date]
-		path := filepath.Join(root, date[:7], date+".md")
+		path := filepath.Join(domain.ReportDir(root, domain.PersonalFolder, date), date+".md")
 		hash := sum(data)
 		if paths := existing[date]; len(paths) > 0 {
 			if !slices.Contains(paths, path) || len(paths) > 1 || !fileMatches(path, hash) {

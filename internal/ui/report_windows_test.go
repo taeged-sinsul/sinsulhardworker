@@ -324,7 +324,7 @@ func TestReviewSaveFlow(t *testing.T) {
 
 	files := func() int {
 		t.Helper()
-		list, err := filepath.Glob(filepath.Join(root, "*", "*.md"))
+		list, err := filepath.Glob(filepath.Join(root, domain.PersonalFolder, "*", "*.md"))
 		check(t, err)
 		return len(list)
 	}
@@ -901,7 +901,7 @@ func TestDesktopReport(t *testing.T) {
 	click("새로고침")
 	checkFlow()
 	tab(historyTab)
-	button("폴더 열기")
+	button(historyBooks)
 	button(historyOpenDay)
 	click(historySaved)
 	checkLayout()

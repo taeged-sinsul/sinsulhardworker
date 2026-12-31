@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"sinsulhardworker/internal/ai"
+	"sinsulhardworker/internal/domain"
 	"sinsulhardworker/internal/report/markdown"
 	"sinsulhardworker/internal/report/xlsx"
 )
@@ -18,7 +19,7 @@ import (
 // SidecarSchema identifies company-report sidecar JSON files.
 const SidecarSchema = "sinsulhardworker.company-report/v1"
 
-// CompanySidecar is written next to the company .xlsx so the next day's run
+// CompanySidecar is written for each company .xlsx so the next day's run
 // can offer yesterday's "tomorrow" rows as carry-forward candidates.
 type CompanySidecar struct {
 	PersonalFile   string           `json:"personalFile,omitempty"`
@@ -68,7 +69,8 @@ func fileMatches(path, hash string) bool {
 	return err == nil && strings.EqualFold(sum(b), hash)
 }
 
-// resolvePrevious only joins files in the same directory and generation.
+// resolvePrevious only joins files of the same generation: in one directory
+// for older exports, in the month folders of the same month otherwise.
 // An incomplete daily export is never treated as an independent journal.
 func resolvePrevious(root, author string, before time.Time) (exportPair, error) {
 	var best, standalone, edited exportPair
@@ -85,6 +87,10 @@ func resolvePrevious(root, author string, before time.Time) (exportPair, error) 
 	// Avoid hashing every workbook in a long-running archive.
 	slices.SortStableFunc(all, func(a, b markdown.JournalFile) int { return b.Date.Compare(a.Date) })
 	dirs := map[string][]os.DirEntry{}
+	type companionFile struct {
+		os.DirEntry
+		dir string
+	}
 	for _, j := range all {
 		if best.sidecar != nil && j.Date.Before(best.journal.Date) {
 			break
@@ -98,13 +104,24 @@ func resolvePrevious(root, author string, before time.Time) (exportPair, error) 
 			continue
 		}
 		dir := filepath.Dir(j.Path)
-		entries, ok := dirs[dir]
-		if !ok {
-			entries, err = os.ReadDir(dir)
-			if err != nil {
-				return best, err
+		companyDir, sources := dir, []string{dir}
+		if j.Layout == markdown.LayoutPersonal {
+			companyDir = domain.ReportDir(root, domain.CompanyFolder, date)
+			sources = []string{companyDir, domain.ReportDir(root, domain.RecordFolder, date)}
+		}
+		var entries []companionFile
+		for _, src := range sources {
+			list, ok := dirs[src]
+			if !ok {
+				list, err = os.ReadDir(src)
+				if err != nil && !(src != dir && errors.Is(err, os.ErrNotExist)) {
+					return best, err
+				}
+				dirs[src] = list
 			}
-			dirs[dir] = entries
+			for _, e := range list {
+				entries = append(entries, companionFile{e, src})
+			}
 		}
 		idx := markdown.CollisionIndex(j.Path)
 		candidate := exportPair{journal: j, index: idx}
@@ -130,14 +147,14 @@ func resolvePrevious(root, author string, before time.Time) (exportPair, error) 
 				continue
 			}
 			if n == idx && (strings.Contains(stem, j.Date.Format("060102")) || strings.Contains(stem, date)) {
-				// Restored workbooks sit beside their journal in the month folder
-				// without a sidecar. The journal is complete on its own.
-				companion = companion || j.Layout != markdown.LayoutMonthFolder
+				// Restored workbooks have no sidecar. Outside a daily export
+				// folder the journal is complete on its own.
+				companion = companion || j.Layout != markdown.LayoutMonthFolder && j.Layout != markdown.LayoutPersonal
 			}
 			if ext != ".json" {
 				continue
 			}
-			path := filepath.Join(dir, name)
+			path := filepath.Join(e.dir, name)
 			b, err := os.ReadFile(path)
 			var sc CompanySidecar
 			if err != nil || json.Unmarshal(b, &sc) != nil || sc.Schema != SidecarSchema || sc.Date != date {
@@ -177,7 +194,12 @@ func resolvePrevious(root, author string, before time.Time) (exportPair, error) 
 				}
 				continue
 			}
-			if !fileMatches(filepath.Join(dir, sc.CompanyFile), sc.CompanySHA256) {
+			workbook := filepath.Join(companyDir, sc.CompanyFile)
+			if !fileMatches(workbook, sc.CompanySHA256) {
+				// Corrected in Excel after saving: the journal still counts.
+				if info, err := os.Lstat(workbook); err == nil && info.Mode().IsRegular() && info.Size() > 0 && candidate.newer(edited) {
+					edited = candidate
+				}
 				continue
 			}
 			p := exportPair{j, &sc, path, sc.GeneratedAt, idx}

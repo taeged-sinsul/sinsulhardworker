@@ -8,9 +8,17 @@ import (
 
 const (
 	ReportFolderPattern            = "{yymmdd}_업무일지"
+	PersonalFolder                 = "개인일지"         // {reports}/개인일지/YYYY-MM/YYYY-MM-DD.md
+	CompanyFolder                  = "회사보고서"        // {reports}/회사보고서/YYYY-MM/*.xlsx
+	RecordFolder                   = ".shw-records" // JSON that pairs both files, for the app only
 	CompanyFilenamePattern         = "{author}_{yymmdd}.xlsx"
 	FallbackCompanyFilenamePattern = "일일업무보고_{yymmdd}.xlsx"
 )
+
+// ReportDir is the month folder of one kind of report file. date is YYYY-MM-DD.
+func ReportDir(root, kind, date string) string {
+	return filepath.Join(root, kind, date[:min(len(date), 7)])
+}
 
 type PortablePaths struct{ DataDir string }
 

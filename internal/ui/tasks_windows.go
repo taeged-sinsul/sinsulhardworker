@@ -778,18 +778,23 @@ func (p *page) history() {
 			p.reopen(exports[i])
 		}
 	})
-	var open *control
+	var journals, books *control
 	p.right(func() {
-		open = p.button(1006, 602, 110, "폴더 열기", false, func() {
-			if i := reports.selectedRow(); i >= 0 && i < len(exports) {
-				p.folder(paths.ResolveLocal(exports[i].OutputDir))
+		show := func(path func(domain.ReportExportRecord) string) func() {
+			return func() {
+				if i := reports.selectedRow(); i >= 0 && i < len(exports) {
+					p.folder(filepath.Dir(path(exports[i])))
+				}
 			}
-		})
+		}
+		journals = p.button(892, 602, 108, historyJournals, false, show(func(r domain.ReportExportRecord) string { return r.PersonalPath }))
+		books = p.button(1008, 602, 108, historyBooks, false, show(func(r domain.ReportExportRecord) string { return r.CompanyPath }))
 	})
 	p.button(396, 18, 124, historyImport, false, p.importJournals)
 	reports.change = func() {
 		i := reports.selectedRow()
-		open.EnableWindow(i >= 0 && i < len(exports) && exports[i].OutputDir != "")
+		journals.EnableWindow(i >= 0 && i < len(exports) && exports[i].PersonalPath != "")
+		books.EnableWindow(i >= 0 && i < len(exports) && exports[i].CompanyPath != "")
 		edit.EnableWindow(i >= 0 && i < len(exports) && (exports[i].CompanyPath != "" || exports[i].CompanySHA256 != ""))
 		if saved {
 			show()
@@ -800,7 +805,8 @@ func (p *page) history() {
 		if i < 0 || i >= len(days) {
 			current, notes, exports = "", "", nil
 			reports.rows(nil, -1)
-			open.EnableWindow(false)
+			journals.EnableWindow(false)
+			books.EnableWindow(false)
 			edit.EnableWindow(false)
 			view.EnableWindow(false)
 			show()
@@ -865,7 +871,8 @@ func (p *page) history() {
 			rows = append(rows, []string{label, historyCount(count)})
 		}
 		dates.rows(rows, selection)
-		open.EnableWindow(false)
+		journals.EnableWindow(false)
+		books.EnableWindow(false)
 		view.EnableWindow(len(days) > 0)
 		dates.change()
 	}

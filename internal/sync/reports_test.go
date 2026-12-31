@@ -92,15 +92,18 @@ func TestLoginRestoresSavedReports(t *testing.T) {
 	if len(seen) != 4 || seen[0] != (ReportProgress{Total: 2}) || seen[3] != (ReportProgress{Done: 2, Total: 2, Restored: 2, Finished: true}) {
 		t.Fatal(seen)
 	}
-	month := filepath.Join(domain.PathsFor(e.dataDir).ReportsDir(), "2026-03")
+	root := domain.PathsFor(e.dataDir).ReportsDir()
+	journals, books := domain.ReportDir(root, domain.PersonalFolder, day), domain.ReportDir(root, domain.CompanyFolder, day)
 	row := exports(t, db, 1)[0]
 	content(t, row.PersonalPath, "journal")
 	content(t, row.CompanyPath, "book journal")
-	if row.OutputDir != month {
+	if row.OutputDir != books || filepath.Dir(row.PersonalPath) != journals || filepath.Dir(row.CompanyPath) != books {
 		t.Fatal(row.OutputDir)
 	}
-	if left, _ := os.ReadDir(month); len(left) != 2 {
-		t.Fatal("left temporary files", left)
+	for _, dir := range []string{journals, books} {
+		if left, _ := os.ReadDir(dir); len(left) != 1 {
+			t.Fatal("left temporary files", left)
+		}
 	}
 	if n, _ := db.PendingOutboxCount(); n != 0 {
 		t.Fatal("local paths were queued for upload")
@@ -124,7 +127,7 @@ func TestLoginRestoresSavedReports(t *testing.T) {
 func TestRestoreReportsKeepsLocalVersions(t *testing.T) {
 	a := &archive{mock: server(), objects: map[string][]byte{journalKey + day + ".md": []byte("new")}}
 	e, db := otherPC(t, a, "old", "new")
-	path := filepath.Join(domain.PathsFor(e.dataDir).ReportsDir(), "2026-03", day+".md")
+	path := filepath.Join(domain.ReportDir(domain.PathsFor(e.dataDir).ReportsDir(), domain.PersonalFolder, day), day+".md")
 	must(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	must(t, os.WriteFile(path, []byte("old"), 0o600))
 	if n, err := e.RestoreReports(t.Context()); err != nil || n != 2 {

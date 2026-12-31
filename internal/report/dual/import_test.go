@@ -40,7 +40,7 @@ func TestImportJournals(t *testing.T) {
 	if len(first.Imported) != 2 || len(first.Skipped) != 0 {
 		t.Fatalf("%+v", first)
 	}
-	b, err := os.ReadFile(filepath.Join(root, "2026-12", "2026-12-14.md"))
+	b, err := os.ReadFile(filepath.Join(root, "개인일지", "2026-12", "2026-12-14.md"))
 	must(t, err)
 	if string(b) != "# a\n" {
 		t.Fatalf("%q", b)
@@ -50,13 +50,13 @@ func TestImportJournals(t *testing.T) {
 	if len(again.Imported) != 2 || again.Imported[0].ExportID != first.Imported[0].ExportID || !again.Imported[1].GeneratedAt.Equal(first.Imported[1].GeneratedAt) {
 		t.Fatalf("%+v", again)
 	}
-	entries, err := os.ReadDir(filepath.Join(root, "2026-12"))
+	entries, err := os.ReadDir(filepath.Join(root, "개인일지", "2026-12"))
 	must(t, err)
 	if len(entries) != 2 {
 		t.Fatal(entries)
 	}
 	// Neither an edited import nor an app export is replaced.
-	write(t, filepath.Join(root, "2026-12", "2026-12-14.md"), "edited")
+	write(t, filepath.Join(root, "개인일지", "2026-12", "2026-12-14.md"), "edited")
 	write(t, filepath.Join(root, "261217_업무일지", "2026-12-17.md"), "app")
 	res, err := ImportJournals(root, makeZip(t, map[string]string{"2026-12-14.md": "# a\n", "2026-12-17.md": "# c\n"}))
 	must(t, err)

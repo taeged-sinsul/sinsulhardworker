@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -90,7 +91,7 @@ func (a *app) reopen(r domain.ReportExportRecord) {
 	if a.review == nil {
 		return
 	}
-	a.review.exported(dual.ExportResult{ExportID: r.UID, WorkDate: r.WorkDate, GeneratedAt: r.CreatedAt, Dir: r.OutputDir,
+	a.review.exported(dual.ExportResult{ExportID: r.UID, WorkDate: r.WorkDate, GeneratedAt: r.CreatedAt, Dir: filepath.Dir(r.CompanyPath),
 		PersonalPath: r.PersonalPath, CompanyPath: r.CompanyPath})
 	if edited {
 		a.message(reopenedEdited)

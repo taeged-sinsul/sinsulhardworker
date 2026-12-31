@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"sinsulhardworker/internal/domain"
 )
 
 // ErrNoJournal is returned when no earlier journal exists.
@@ -18,8 +20,9 @@ var ErrNoJournal = fmt.Errorf("markdown: no previous journal: %w", fs.ErrNotExis
 
 // Journal layouts recognised by ScanJournals.
 const (
-	LayoutDailyFolder = "daily_folder" // {root}/{yymmdd}_업무일지/*.md
-	LayoutMonthFolder = "month_folder" // {root}/YYYY-MM/YYYY-MM-DD.md
+	LayoutPersonal    = "personal"     // {root}/개인일지/YYYY-MM/YYYY-MM-DD.md
+	LayoutDailyFolder = "daily_folder" // {root}/{yymmdd}_업무일지/*.md, until v0.4.4
+	LayoutMonthFolder = "month_folder" // {root}/YYYY-MM/YYYY-MM-DD.md, until v0.4.4
 	LayoutFlat        = "flat"         // {root}/YYYY-MM-DD.md
 )
 
@@ -52,6 +55,23 @@ func CollisionIndex(path string) int {
 	return 1
 }
 
+func monthJournals(root, month, layout string) (out []JournalFile) {
+	files, err := os.ReadDir(filepath.Join(root, month))
+	if err != nil {
+		return nil
+	}
+	for _, f := range files {
+		m := reDateFile.FindStringSubmatch(f.Name())
+		if f.IsDir() || f.Type()&os.ModeSymlink != 0 || m == nil || !strings.HasPrefix(m[1], month) {
+			continue
+		}
+		if d, err := time.ParseInLocation(time.DateOnly, m[1], time.UTC); err == nil {
+			out = append(out, JournalFile{filepath.Join(root, month, f.Name()), d, layout})
+		}
+	}
+	return out
+}
+
 // JournalCandidates enumerates all versions so callers can validate companion files.
 func JournalCandidates(root string) ([]JournalFile, error) {
 	entries, err := os.ReadDir(root)
@@ -71,20 +91,19 @@ func JournalCandidates(root string) ([]JournalFile, error) {
 					out = append(out, JournalFile{filepath.Join(root, name), d, LayoutFlat})
 				}
 			}
-		case reMonthDir.MatchString(name):
-			files, err := os.ReadDir(filepath.Join(root, name))
+		case name == domain.PersonalFolder:
+			dir := filepath.Join(root, name)
+			months, err := os.ReadDir(dir)
 			if err != nil {
 				continue
 			}
-			for _, f := range files {
-				m := reDateFile.FindStringSubmatch(f.Name())
-				if f.IsDir() || f.Type()&os.ModeSymlink != 0 || m == nil || !strings.HasPrefix(m[1], name) {
-					continue
-				}
-				if d, err := time.ParseInLocation(time.DateOnly, m[1], time.UTC); err == nil {
-					out = append(out, JournalFile{filepath.Join(root, name, f.Name()), d, LayoutMonthFolder})
+			for _, m := range months {
+				if m.IsDir() && reMonthDir.MatchString(m.Name()) {
+					out = append(out, monthJournals(dir, m.Name(), LayoutPersonal)...)
 				}
 			}
+		case reMonthDir.MatchString(name):
+			out = append(out, monthJournals(root, name, LayoutMonthFolder)...)
 		case reDailyDir.MatchString(name):
 			d, ok := parseYYMMDD(reDailyDir.FindStringSubmatch(name)[1])
 			if !ok {

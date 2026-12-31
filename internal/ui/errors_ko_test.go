@@ -66,7 +66,7 @@ func TestScreenTextKO(t *testing.T) {
 		flowDirectPill, flowServerPill, flowOfflinePill, flowNoEvents, flowNoRooms, flowNoProjects, flowPickEvent,
 		flowChatCue, flowJournalAdded, flowSyncing, flowSynced, flowRefreshing, flowReloaded,
 		memoToday, memoSaving, memoSaved, memoSaveFailed, draftResume, workAdded, routineSaved, routineDeleted,
-		reviewBlocking, reviewRowsUsed, reviewRowsOver, reviewRowEditing, historyImportedAt, historyEdit, journalEdit, reopenNoCompany, reopenNoPersonal, reopenFailed, reopened, reopenedEdited, reviewNoFindings, reviewSavedPill, reviewHistory,
+		reviewBlocking, reviewRowsUsed, reviewRowsOver, reviewRowEditing, historyImportedAt, historyEdit, historyJournals, historyBooks, splitFailed, journalEdit, reopenNoCompany, reopenNoPersonal, reopenFailed, reopened, reopenedEdited, reviewNoFindings, reviewSavedPill, reviewHistory,
 		historyImport, historyImported, historySkipped, historyArchived, historyUnsent, historyPersonal, historyNoCompany, historyMissing,
 		journalView, journalMemo, journalDateBad, reportsRestored, reportsLoading, reportsNone, reportsInterrupted,
 		historyNotes, historySaved, historyOpenDay, historyReports, historyNoReport,

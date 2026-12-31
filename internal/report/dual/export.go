@@ -21,7 +21,6 @@ import (
 
 // Default naming patterns.
 const (
-	DefaultFolderPattern   = domain.ReportFolderPattern
 	DefaultPersonalPattern = "{yyyy-mm-dd}.md"
 	DefaultCompanyPattern  = domain.CompanyFilenamePattern
 )
@@ -41,7 +40,7 @@ type ExportResult struct {
 	ExportID       string         `json:"exportId"`
 	WorkDate       string         `json:"workDate"`
 	GeneratedAt    time.Time      `json:"generatedAt"`
-	Dir            string         `json:"dir"`
+	Dir            string         `json:"dir"` // folder of the company report, or of a lone journal
 	PersonalPath   string         `json:"personalPath"`
 	CompanyPath    string         `json:"companyPath"`
 	SidecarPath    string         `json:"sidecarPath"`
@@ -102,7 +101,8 @@ func sum(b []byte) string {
 }
 
 // Export writes the personal .md, company .xlsx and sidecar .json into
-// <OutputRootDir>/<yymmdd>_업무일지/. All three are staged, validated and then
+// 개인일지, 회사보고서 and .shw-records below OutputRootDir, each in a YYYY-MM
+// folder. All three are staged, validated and then
 // committed under one shared collision suffix; any failure rolls back the
 // files already committed. Existing files are never overwritten.
 // Record the result using ExportID, then acknowledge it with CompletePendingExport.
@@ -126,10 +126,6 @@ func Export(d *DualDraft, o ExportOptions) (*ExportResult, error) {
 	if o.Now != nil {
 		now = o.Now
 	}
-	sub, err := ExpandPattern(DefaultFolderPattern, d.Date, d.Author)
-	if err != nil {
-		return nil, err
-	}
 	pName, err := ExpandPattern(DefaultPersonalPattern, d.Date, d.Author)
 	if err != nil {
 		return nil, err
@@ -142,8 +138,9 @@ func Export(d *DualDraft, o ExportOptions) (*ExportResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(root, sub)
-	res := &ExportResult{Dir: dir, ExportID: rand.Text(), WorkDate: d.Date.Format(time.DateOnly), GeneratedAt: now().UTC()}
+	date := d.Date.Format(time.DateOnly)
+	dir := domain.ReportDir(root, domain.CompanyFolder, date)
+	res := &ExportResult{Dir: dir, ExportID: rand.Text(), WorkDate: date, GeneratedAt: now().UTC()}
 
 	// Build and validate every payload before touching the destination.
 	san := xlsx.DefaultSanitize()
@@ -165,7 +162,8 @@ func Export(d *DualDraft, o ExportOptions) (*ExportResult, error) {
 		policy = xlsx.OnExistsSuffix
 	}
 	jsonName := strings.TrimSuffix(cName, filepath.Ext(cName)) + ".json"
-	base := []string{filepath.Join(dir, pName), filepath.Join(dir, cName), filepath.Join(dir, jsonName)}
+	base := []string{filepath.Join(domain.ReportDir(root, domain.PersonalFolder, date), pName), filepath.Join(dir, cName),
+		filepath.Join(domain.ReportDir(root, domain.RecordFolder, date), jsonName)}
 
 	for n := 1; n < 1000; n++ {
 		final := []string{xlsx.Candidate(base[0], n), xlsx.Candidate(base[1], n), xlsx.Candidate(base[2], n)}

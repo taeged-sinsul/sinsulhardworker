@@ -311,6 +311,7 @@ func Run(name, version string, s *sqlite.Store, settings domain.AppSettings, opt
 	defer platform.UnregisterSessionNotification(a.main)
 	a.locked = platform.SessionLocked()
 	a.keyMissing = !HasAIKey(s, settings)
+	splitErr := a.splitReports()
 	a.initSync()
 	if !a.keyMissing {
 		a.startReminders()
@@ -321,6 +322,9 @@ func Run(name, version string, s *sqlite.Store, settings domain.AppSettings, opt
 	if !options.Hidden || !a.trayAdded {
 		a.open()
 		a.warn(trayErr)
+	}
+	if splitErr != nil {
+		a.caution(step(splitFailed, splitErr))
 	}
 	if options.AfterInit != nil {
 		a.background(func() func() {

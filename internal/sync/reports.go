@@ -180,9 +180,7 @@ func (e *Engine) link(r *missingReport, path string, company bool) error {
 	} else {
 		r.PersonalPath, r.personal = path, false
 	}
-	if !company || r.OutputDir == "" || r.personal {
-		r.OutputDir = filepath.Dir(path)
-	}
+	r.OutputDir = filepath.Dir(cmp.Or(r.CompanyPath, r.PersonalPath))
 	return e.store.LinkReportFiles(r.ReportExportRecord)
 }
 
@@ -216,7 +214,7 @@ func (e *Engine) linkLocalReports(root string, missing []*missingReport) (int, e
 	}
 	n := 0
 	for _, r := range missing {
-		dirs := map[string]bool{}
+		dirs := map[string]bool{domain.ReportDir(root, domain.CompanyFolder, r.WorkDate): true}
 		for _, path := range byDate[r.WorkDate] {
 			dirs[filepath.Dir(path)] = true
 			if r.personal && matches(path, r.PersonalSHA256) {
@@ -264,9 +262,9 @@ func (e *Engine) downloadReports(ctx context.Context, s *Session, remote archive
 	}
 	for _, r := range rows {
 		for _, company := range []bool{false, true} {
-			want, category, wanted := r.PersonalSHA256, pbclient.S3CategoryJournal, r.personal
+			want, category, wanted, kind := r.PersonalSHA256, pbclient.S3CategoryJournal, r.personal, domain.PersonalFolder
 			if company {
-				want, category, wanted = r.CompanySHA256, pbclient.S3CategoryReport, r.company
+				want, category, wanted, kind = r.CompanySHA256, pbclient.S3CategoryReport, r.company, domain.CompanyFolder
 			}
 			if !wanted {
 				continue
@@ -284,7 +282,7 @@ func (e *Engine) downloadReports(ctx context.Context, s *Session, remote archive
 				continue
 			}
 			entry := files[i]
-			path, exists := reportTarget(filepath.Join(root, r.WorkDate[:7], entry.name), entry.sha)
+			path, exists := reportTarget(filepath.Join(domain.ReportDir(root, kind, r.WorkDate), entry.name), entry.sha)
 			if !exists {
 				data, err := request(ctx, e, s, func(ctx context.Context, s Session) ([]byte, error) { return remote.ReadArchive(ctx, s, entry) })
 				if err != nil {

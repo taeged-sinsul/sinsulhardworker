@@ -192,12 +192,12 @@ func TestGenerateAndExportDual(t *testing.T) {
 		t.Fatalf("carry over %+v", d.CarryOver)
 	}
 
-	// Export both files atomically into {root}/261216_업무일지/.
+	// Export both files atomically into their own month folders.
 	res, err := Export(d, ExportOptions{OutputRootDir: root})
 	must(t, err)
-	dir := filepath.Join(root, "261216_업무일지")
-	if res.Dir != dir || res.PersonalPath != filepath.Join(dir, "2026-12-16.md") ||
-		res.CompanyPath != filepath.Join(dir, "작성자_261216.xlsx") || res.SidecarPath != filepath.Join(dir, "작성자_261216.json") {
+	dir, journals, records := filepath.Join(root, "회사보고서", "2026-12"), filepath.Join(root, "개인일지", "2026-12"), filepath.Join(root, ".shw-records", "2026-12")
+	if res.Dir != dir || res.PersonalPath != filepath.Join(journals, "2026-12-16.md") ||
+		res.CompanyPath != filepath.Join(dir, "작성자_261216.xlsx") || res.SidecarPath != filepath.Join(records, "작성자_261216.json") {
 		t.Fatalf("%+v", res)
 	}
 	for path, want := range map[string]string{res.PersonalPath: res.PersonalSHA256, res.CompanyPath: res.CompanySHA256, res.SidecarPath: res.SidecarSHA256} {
@@ -228,15 +228,16 @@ func TestGenerateAndExportDual(t *testing.T) {
 	// A second export never overwrites: all three files share suffix _2.
 	res2, err := Export(d, ExportOptions{OutputRootDir: root})
 	must(t, err)
-	if res2.PersonalPath != filepath.Join(dir, "2026-12-16_2.md") || !strings.HasSuffix(res2.CompanyPath, "_261216_2.xlsx") || !strings.HasSuffix(res2.SidecarPath, "_261216_2.json") {
+	if res2.PersonalPath != filepath.Join(journals, "2026-12-16_2.md") || !strings.HasSuffix(res2.CompanyPath, "_261216_2.xlsx") || !strings.HasSuffix(res2.SidecarPath, "_261216_2.json") {
 		t.Fatalf("%+v", res2)
 	}
 	if _, err := Export(d, ExportOptions{OutputRootDir: root, OnExists: xlsx.OnExistsFail}); !errors.Is(err, xlsx.ErrExists) {
 		t.Fatalf("want ErrExists, got %v", err)
 	}
-	files, _ := os.ReadDir(dir)
-	if len(files) != 6 {
-		t.Fatalf("unexpected files: %d", len(files))
+	for _, d := range []string{dir, journals, records} {
+		if files, _ := os.ReadDir(d); len(files) != 2 {
+			t.Fatalf("unexpected files in %s: %d", d, len(files))
+		}
 	}
 
 	// The next day picks up the exported sidecar as carry-forward candidates.
@@ -271,7 +272,7 @@ func TestLeakBlocksExportUntilEdited(t *testing.T) {
 	if _, err := Export(d, ExportOptions{OutputRootDir: root}); !errors.Is(err, ErrBlocked) {
 		t.Fatalf("want ErrBlocked, got %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "261216_업무일지")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, "개인일지")); !os.IsNotExist(err) {
 		t.Fatal("blocked export must not create output")
 	}
 	d.Company.Today[0].Task = "배포 준비"

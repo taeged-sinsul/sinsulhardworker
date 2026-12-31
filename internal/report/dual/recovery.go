@@ -210,7 +210,7 @@ func loadPending(root, id string) (pending, error) {
 		return p, errors.New("invalid pending export directory")
 	}
 	for i, path := range p.paths() {
-		rel, err := filepath.Rel(p.Dir, path)
+		rel, err := filepath.Rel(root, path)
 		if err != nil || !filepath.IsLocal(rel) || rel == "." || path != filepath.Clean(path) {
 			return p, errors.New("invalid pending destination")
 		}

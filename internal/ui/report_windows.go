@@ -478,7 +478,7 @@ func (p *page) reviewPage() {
 		p.when(func() bool { return f.reviewStep() == 3 }, func() {
 			p.ghost(810, 606, 130, reviewHistory, func() { p.navigate(historyTab) })
 		})
-		f.open = p.button(960, 606, 158, "저장 폴더 열기", false, func() { p.folder(f.folder) })
+		f.open = p.button(960, 606, 158, "보고서 폴더 열기", false, func() { p.folder(f.folder) })
 	})
 	f.open.EnableWindow(false)
 	f.list.change = func() {
@@ -872,8 +872,7 @@ func (f *reviewForm) export() {
 	}
 	result, err := dual.Export(d, opts)
 	if errors.Is(err, xlsx.ErrExists) && opts.OnExists == xlsx.OnExistsFail {
-		sub, pathErr := dual.ExpandPattern(dual.DefaultFolderPattern, d.Date, d.Author)
-		if pathErr != nil || !again(filepath.Join(root, sub)) {
+		if !again(domain.ReportDir(root, domain.CompanyFolder, d.Date.Format(time.DateOnly))) {
 			f.message("기존 파일을 유지했습니다. 새 초안은 아직 저장되지 않았습니다.")
 			return
 		}

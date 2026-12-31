@@ -133,6 +133,16 @@ func Patch(template []byte, m TemplateMapping, data ReportData, opts PatchOption
 		return f.SetCellStr(m.Sheet, cell, value)
 	}
 
+	// Text that was already in the workbook stays as typed. CleanText is for
+	// generated Markdown and would strip a user's own "1. " numbering.
+	kept := map[string]bool{}
+	clean := func(s string) string {
+		if v := strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n")); kept[v] {
+			return v
+		}
+		return CleanText(s)
+	}
+
 	// 1. Clear every table slot, clear range and the misc block (superseded
 	// text is purged from sharedStrings in stage 2). Formulas are kept.
 	for _, cell := range clearCells(m) {
@@ -146,6 +156,7 @@ func Patch(template []byte, m TemplateMapping, data ReportData, opts PatchOption
 		if v == "" {
 			continue
 		}
+		kept[strings.TrimSpace(strings.ReplaceAll(v, "\r\n", "\n"))] = true
 		if err := f.SetCellValue(m.Sheet, cell, nil); err != nil {
 			return nil, err
 		}
@@ -197,7 +208,7 @@ func Patch(template []byte, m TemplateMapping, data ReportData, opts PatchOption
 			rowNum := t.StartRow + i
 			for _, c := range t.Columns {
 				cell := fmt.Sprintf("%s%d", c.Col, rowNum)
-				v := CleanText(row[c.Field])
+				v := clean(row[c.Field])
 				if err := set(cell, v); err != nil {
 					return nil, err
 				}
@@ -211,7 +222,7 @@ func Patch(template []byte, m TemplateMapping, data ReportData, opts PatchOption
 	if m.Misc.Cell != "" {
 		var parts []string
 		for _, s := range data.Misc {
-			if s = CleanText(s); s != "" {
+			if s = clean(s); s != "" {
 				parts = append(parts, s)
 			}
 		}

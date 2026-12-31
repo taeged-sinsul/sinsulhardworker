@@ -40,7 +40,7 @@ $env:CGO_ENABLED = '0'
 go test -count=1 ./...
 go vet ./...
 go generate ./cmd/sinsulhardworker
-go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.4.3" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
+go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.4.4" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
 node --test server/pocketbase/test/*.test.mjs
 ```
 
@@ -88,6 +88,8 @@ The default company template mapping expects the 일일업무보고 sheet, with 
 Choose 최근 일지 to return to the current draft or saved pair. If the company template is missing, choose it in 설정 → 템플릿 first. Privacy findings, missing company entries or excess rows need review. Saving writes the Markdown, workbook and JSON sidecar in `data\reports\{yymmdd}_업무일지\`. The journal is `{yyyy-mm-dd}.md`. The workbook is `{author}_{yymmdd}.xlsx`, or `일일업무보고_{yymmdd}.xlsx` when the sanitized author name is empty. The JSON sidecar uses the same base name as the workbook. Existing reports receive a shared collision suffix. History previews the journal and links to the export directory.
 
 ### Earlier journals and carried work
+
+To change a saved report, press 저장본 수정 on the 업무 일지 page or 보고서 수정 in 일지 보관함. The company report is read back from its `.xlsx`, so edits made in Excel are included. Saving writes a new numbered pair of files and never overwrites the earlier ones.
 
 In 일지 보관함 choose 지난 일지 가져오기 and pick a ZIP of journals or one Markdown file. Files must be named `YYYY-MM-DD.md`; folders inside the ZIP do not matter. They are copied to `data\reports\YYYY-MM\`, added to the history and, when 일지 저장 시 S3에 업로드 is on and you are signed in, uploaded to your cloud archive. A date that already has a different journal is skipped, never overwritten. Import the same file again to resume an interrupted upload.
 

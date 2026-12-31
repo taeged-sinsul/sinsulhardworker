@@ -276,6 +276,7 @@ type reviewForm struct {
 	sections                                                                            []*control
 	table, row                                                                          int
 	folder                                                                              string
+	exportID                                                                            string // the saved export on screen
 	loading                                                                             bool
 	modified                                                                            bool               // edits since publishing, including during a history retry
 	savedAt                                                                             time.Time          // last export, zero before
@@ -286,6 +287,14 @@ type reviewForm struct {
 
 var sectionNames = []string{"오늘", "내일", "이슈", "기타"}
 var sectionKeys = []string{"today", "tomorrow", "issues", "misc"}
+
+// savedPill adds the day once the files are not from today.
+func savedPill(at, now time.Time) string {
+	if at.Format(time.DateOnly) == now.Format(time.DateOnly) {
+		return "파일 2개 저장 · " + at.Format("15:04")
+	}
+	return at.Format("2006. 1. 2. 15:04") + " 저장"
+}
 
 // reviewStep is the active step: 검토 until the report is saved and
 // recorded in history, then 저장.
@@ -320,7 +329,7 @@ func (p *page) reviewPage() {
 			case f.unrecorded != nil:
 				return "파일 저장됨 · 이력 대기"
 			case f.reviewStep() == 3:
-				return "파일 2개 저장 · " + f.savedAt.Format("15:04")
+				return savedPill(f.savedAt, time.Now())
 			case d.Blocking():
 				return reviewBlocking
 			case f.modified:
@@ -780,7 +789,7 @@ func (a *app) busyChanged() {
 
 // After saving, emphasize opening the folder rather than saving a second copy.
 func (f *reviewForm) exported(r dual.ExportResult) {
-	f.folder = r.Dir
+	f.folder, f.exportID = r.Dir, r.ExportID
 	if r.PersonalPath != "" {
 		f.personalFile = filepath.Base(r.PersonalPath)
 	}

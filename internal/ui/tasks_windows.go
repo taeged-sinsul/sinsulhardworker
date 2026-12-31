@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -90,6 +91,7 @@ func (p *page) journal() {
 	p.yb = 288
 	var date, saved, toggle *control
 	journal, shownDay, viewing := "", "", false
+	var editable domain.ReportExportRecord // the day's latest report with both files here
 	view := func(on bool) {
 		viewing = on
 		toggle.set(map[bool]string{false: journalView, true: journalMemo}[on])
@@ -112,8 +114,14 @@ func (p *page) journal() {
 		}
 	})
 	p.with(anchorRight, span{contentL, contentR}, func() {
-		p.when(func() bool { return p.draft != nil }, func() {
-			p.infoButton(912, 22, 96, "최근 일지", func() { p.navigate(reviewTab) })
+		p.when(func() bool { return editable.UID != "" }, func() {
+			p.button(904, 22, 104, journalEdit, false, func() { p.reopen(editable) })
+		})
+		// A saved draft of the shown day is reached through its files instead.
+		p.when(func() bool {
+			return p.draft != nil && (editable.UID == "" || p.review == nil || p.review.reviewStep() != 3 || p.draft.Date.Format(time.DateOnly) != editable.WorkDate)
+		}, func() {
+			p.infoButton(800, 22, 96, "최근 일지", func() { p.navigate(reviewTab) })
 		})
 		p.button(1018, 22, 118, "양식 설정", false, func() { p.openSettings(groupTemplate) })
 	})
@@ -250,6 +258,7 @@ func (p *page) journal() {
 		tasks.rows(rows, -1)
 		day := p.day.Format(time.DateOnly)
 		text := p.savedJournal(day)
+		editable = p.editableExport(day)
 		if day != shownDay || text != journal {
 			// Open the finished journal only when there is no memo to work on.
 			changed := day != shownDay
@@ -284,6 +293,23 @@ func (p *page) savedJournal(day string) string {
 		}
 	}
 	return ""
+}
+
+// editableExport is the latest export of a day whose files are on this PC,
+// or a zero record.
+func (p *page) editableExport(day string) domain.ReportExportRecord {
+	exports, _ := p.store.ReportExports(day) // savedJournal reported a failure
+	for _, r := range slices.Backward(exports) {
+		if isFile(r.PersonalPath) && isFile(r.CompanyPath) {
+			return r
+		}
+	}
+	return domain.ReportExportRecord{}
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return path != "" && err == nil && info.Mode().IsRegular()
 }
 
 func workTime(i domain.WorkItem) string {
@@ -747,6 +773,11 @@ func (p *page) history() {
 			p.navigate(0)
 		}
 	})
+	edit := p.button(716, 602, 120, historyEdit, false, func() {
+		if i := reports.selectedRow(); i >= 0 && i < len(exports) {
+			p.reopen(exports[i])
+		}
+	})
 	var open *control
 	p.right(func() {
 		open = p.button(1006, 602, 110, "폴더 열기", false, func() {
@@ -759,6 +790,7 @@ func (p *page) history() {
 	reports.change = func() {
 		i := reports.selectedRow()
 		open.EnableWindow(i >= 0 && i < len(exports) && exports[i].OutputDir != "")
+		edit.EnableWindow(i >= 0 && i < len(exports) && (exports[i].CompanyPath != "" || exports[i].CompanySHA256 != ""))
 		if saved {
 			show()
 		}
@@ -769,6 +801,7 @@ func (p *page) history() {
 			current, notes, exports = "", "", nil
 			reports.rows(nil, -1)
 			open.EnableWindow(false)
+			edit.EnableWindow(false)
 			view.EnableWindow(false)
 			show()
 			p.main.InvalidateRect(nil, false)

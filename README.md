@@ -40,7 +40,7 @@ $env:CGO_ENABLED = '0'
 go test -count=1 ./...
 go vet ./...
 go generate ./cmd/sinsulhardworker
-go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.4.6" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
+go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.4.7" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
 node --test server/pocketbase/test/*.test.mjs
 ```
 
@@ -85,7 +85,7 @@ Choose PocketBase, direct access or disabled mode in 설정 → 연동. Flow 캘
 
 The default company template mapping expects the 일일업무보고 sheet, with rows 6–13 for today, 16–20 for tomorrow, 23–26 for issues, and A29 for miscellaneous notes. Use 검사 in 설정 → 템플릿 to check dropdowns and layout. The personal Markdown template is optional.
 
-Choose 최근 일지 to return to the current draft or saved pair. If the company template is missing, choose it in 설정 → 템플릿 first. Privacy findings, missing company entries or excess rows need review. Saving writes the journal to `data\reports\개인일지\YYYY-MM\` and the workbook to `data\reports\회사보고서\YYYY-MM\`. A JSON sidecar that pairs them goes to `data\reports\.shw-records\YYYY-MM\`. The journal is `{yyyy-mm-dd}.md`. The workbook is `{author}_{yymmdd}.xlsx`, or `일일업무보고_{yymmdd}.xlsx` when the sanitized author name is empty. The JSON sidecar uses the same base name as the workbook. Existing reports receive a shared collision suffix. History previews the journal and links to both folders.
+Choose 최근 일지 to return to the current draft or saved pair. If the company template is missing, choose it in 설정 → 템플릿 first. Privacy findings, missing company entries or excess rows need review. Saving writes the journal to `data\reports\개인일지\YYYY-MM\` and the workbook to `data\reports\회사보고서\YYYY-MM\`. A JSON sidecar that pairs them goes to `data\reports\.shw-records\YYYY-MM\`. The journal is `{yyyy-mm-dd}.md`. The workbook is `일일업무보고_{author}_{yymmdd}.xlsx`, or `일일업무보고_{yymmdd}.xlsx` when the sanitized author name is empty. Workbooks saved as `{author}_{yymmdd}.xlsx` by v0.3.7 to v0.4.6 keep their names and still open. The JSON sidecar uses the same base name as the workbook. Existing reports receive a shared collision suffix. History previews the journal and links to both folders.
 
 Until v0.4.4 both files shared one folder. The app moves recorded files to the new folders at startup and keeps history linked. A file that is open in another program stays in its old folder, still works, and moves at a later start. Files the app did not record are never moved.
 

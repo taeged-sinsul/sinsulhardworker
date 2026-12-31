@@ -102,13 +102,52 @@ func TestFixedCompanyNamePairsWithJournal(t *testing.T) {
 	for i := 1; i <= 2; i++ {
 		r, err := Export(d, ExportOptions{OutputRootDir: root})
 		must(t, err)
-		if !strings.HasPrefix(filepath.Base(r.CompanyPath), in.Author+"_"+in.Date.Format("060102")) {
+		if !strings.HasPrefix(filepath.Base(r.CompanyPath), "일일업무보고_"+in.Author+"_"+in.Date.Format("060102")) {
 			t.Fatal("unexpected company name", r.CompanyPath)
 		}
 		pair, err := resolvePrevious(root, in.Author, in.Date.AddDate(0, 0, 1))
 		must(t, err)
 		if pair.index != i || pair.path != r.SidecarPath {
 			t.Fatalf("missing export %d: %+v", i, pair)
+		}
+	}
+}
+
+// Files saved under earlier naming rules still carry over, and a new save
+// of the same day takes the next number under the current rule.
+func TestEarlierCompanyNamesPair(t *testing.T) {
+	for _, c := range []struct{ author, stem string }{{"작성자", "작성자_261216"}, {"작성자", "일일업무보고_작성자_261216"}, {"", "일일업무보고_261216"}, {"", "일일업무보고__261216"}} {
+		root := t.TempDir()
+		in := baseInput(t, root)
+		in.Author = c.author
+		d, err := (&Generator{}).Generate(t.Context(), in)
+		must(t, err)
+		r, err := Export(d, ExportOptions{OutputRootDir: root})
+		must(t, err)
+		var sc CompanySidecar
+		b, err := os.ReadFile(r.SidecarPath)
+		must(t, err)
+		must(t, json.Unmarshal(b, &sc))
+		sc.CompanyFile = c.stem + ".xlsx"
+		b, err = json.Marshal(sc)
+		must(t, err)
+		must(t, os.Remove(r.SidecarPath))
+		record := filepath.Join(filepath.Dir(r.SidecarPath), c.stem+".json")
+		write(t, record, string(b))
+		must(t, os.Rename(r.CompanyPath, filepath.Join(r.Dir, sc.CompanyFile)))
+		pair, err := resolvePrevious(root, in.Author, in.Date.AddDate(0, 0, 1))
+		must(t, err)
+		if pair.path != record {
+			t.Fatalf("%s: %+v", c.stem, pair)
+		}
+		r, err = Export(d, ExportOptions{OutputRootDir: root})
+		must(t, err)
+		want := "일일업무보고_작성자_261216_2.xlsx"
+		if c.author == "" {
+			want = "일일업무보고_261216_2.xlsx"
+		}
+		if filepath.Base(r.CompanyPath) != want || filepath.Base(r.PersonalPath) != "2026-12-16_2.md" {
+			t.Fatal(c.stem, r.CompanyPath, r.PersonalPath)
 		}
 	}
 }

@@ -11,7 +11,7 @@ const (
 	PersonalFolder                 = "개인일지"         // {reports}/개인일지/YYYY-MM/YYYY-MM-DD.md
 	CompanyFolder                  = "회사보고서"        // {reports}/회사보고서/YYYY-MM/*.xlsx
 	RecordFolder                   = ".shw-records" // JSON that pairs both files, for the app only
-	CompanyFilenamePattern         = "{author}_{yymmdd}.xlsx"
+	CompanyFilenamePattern         = "일일업무보고_{author}_{yymmdd}.xlsx"
 	FallbackCompanyFilenamePattern = "일일업무보고_{yymmdd}.xlsx"
 )
 

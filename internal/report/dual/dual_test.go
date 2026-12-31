@@ -197,7 +197,7 @@ func TestGenerateAndExportDual(t *testing.T) {
 	must(t, err)
 	dir, journals, records := filepath.Join(root, "회사보고서", "2026-12"), filepath.Join(root, "개인일지", "2026-12"), filepath.Join(root, ".shw-records", "2026-12")
 	if res.Dir != dir || res.PersonalPath != filepath.Join(journals, "2026-12-16.md") ||
-		res.CompanyPath != filepath.Join(dir, "작성자_261216.xlsx") || res.SidecarPath != filepath.Join(records, "작성자_261216.json") {
+		res.CompanyPath != filepath.Join(dir, "일일업무보고_작성자_261216.xlsx") || res.SidecarPath != filepath.Join(records, "일일업무보고_작성자_261216.json") {
 		t.Fatalf("%+v", res)
 	}
 	for path, want := range map[string]string{res.PersonalPath: res.PersonalSHA256, res.CompanyPath: res.CompanySHA256, res.SidecarPath: res.SidecarSHA256} {
@@ -364,10 +364,10 @@ func TestExpandPattern(t *testing.T) {
 	}
 	got, err = ExpandPattern(DefaultCompanyPattern, date, `이름:"x"`)
 	must(t, err)
-	if got != "이름x_261216.xlsx" {
+	if got != "일일업무보고_이름x_261216.xlsx" {
 		t.Fatal(got)
 	}
-	for author, want := range map[string]string{"../..\\..:<>?*|\"\x00\x7f": "일일업무보고_261216.xlsx", " ../외부\\경로..\n": "외부경로_261216.xlsx"} {
+	for author, want := range map[string]string{"../..\\..:<>?*|\"\x00\x7f": "일일업무보고_261216.xlsx", " ../외부\\경로..\n": "일일업무보고_외부경로_261216.xlsx"} {
 		got, err := ExpandPattern(DefaultCompanyPattern, date, author)
 		if err != nil || got != want {
 			t.Fatal(got, err)

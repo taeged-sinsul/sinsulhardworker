@@ -173,7 +173,11 @@ func resolvePrevious(root, author string, before time.Time) (exportPair, error) 
 			}
 			if strings.HasPrefix(stem, "일일업무보고_") && strings.HasSuffix(strings.TrimSuffix(stem, fmt.Sprintf("_%d", idx)), j.Date.Format("060102")) {
 				expected, err := ExpandPattern(DefaultCompanyPattern, j.Date, sc.Author)
-				legacy, _ := ExpandPattern("일일업무보고_{author}_{yymmdd}.xlsx", j.Date, sc.Author)
+				// Early versions kept both underscores around an empty author.
+				legacy := expected
+				if expected == "일일업무보고_"+j.Date.Format("060102")+".xlsx" {
+					legacy = "일일업무보고__" + j.Date.Format("060102") + ".xlsx"
+				}
 				if err != nil || (xlsx.Candidate(expected, idx) != stem+".xlsx" && xlsx.Candidate(legacy, idx) != stem+".xlsx") {
 					continue
 				}

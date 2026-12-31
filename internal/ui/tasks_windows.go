@@ -646,6 +646,16 @@ func historyCount(n int) string {
 	return fmt.Sprintf(historyReports, n)
 }
 
+// exportTime tells when a report was saved, which can be days after its work
+// date. Imported journals carry a fixed placeholder instead of a real time.
+func exportTime(r domain.ReportExportRecord) string {
+	if r.CompanySHA256 == "" && r.CreatedAt.UTC().Format(time.DateTime) == r.WorkDate+" 09:00:00" {
+		return historyImportedAt
+	}
+	at := r.CreatedAt.Local()
+	return dayLabel(at) + " " + at.Format("15:04")
+}
+
 // historyNotesText is the 메모 · 완료 view of a day: the scratchpad, then
 // the work completed that day.
 func historyNotesText(note string, entries []domain.JournalEntry) string {
@@ -694,7 +704,7 @@ func (p *page) history() {
 		return dayLabel(day) + " 기록"
 	})
 	p.text(556, 124, 300, 20, "저장한 보고서", fontCaption, muted)
-	reports := p.list(556, 148, 560, 120, []string{"저장 시각", "회사 보고서 파일"}, 92, 0)
+	reports := p.list(556, 148, 560, 120, []string{"저장 일시", "회사 보고서 파일"}, 168, 0)
 	reports.empty = "이 날짜에 저장한 보고서가 없습니다"
 	reports.columnTone = []int{muted}
 	preview := p.edit(556, 330, 560, 256, "", co.ES_READONLY)
@@ -791,7 +801,7 @@ func (p *page) history() {
 			} else if r.CompanySHA256 != "" {
 				name = historyNoCompany
 			}
-			rows = append(rows, []string{r.CreatedAt.Format("15:04:05"), name})
+			rows = append(rows, []string{exportTime(r), name})
 		}
 		reports.rows(rows, len(rows)-1)
 		reports.change()

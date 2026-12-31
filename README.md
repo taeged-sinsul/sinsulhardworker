@@ -40,7 +40,7 @@ $env:CGO_ENABLED = '0'
 go test -count=1 ./...
 go vet ./...
 go generate ./cmd/sinsulhardworker
-go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.4.2" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
+go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.4.3" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
 node --test server/pocketbase/test/*.test.mjs
 ```
 

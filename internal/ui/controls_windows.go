@@ -51,6 +51,7 @@ const (
 	anchorRight         // fixed width, keep the distance to the right edge
 	anchorProp          // scale with the columns
 	anchorCenter        // fixed width, stay centred in the box
+	anchorInner         // share the width of the box, which keeps its distances to the column edges
 )
 
 // item is anything placed on a page.
@@ -290,6 +291,14 @@ func (p *page) locate(it item) rect {
 		if !it.fixedW {
 			r.w = m(r.x+r.w) - x0
 		}
+		r.x = x0
+	case anchorInner:
+		// The box edges line up with anchorFill items of the same column.
+		col := p.column((box.a + box.b) / 2)
+		left := m(col.a) + box.a - col.a
+		size := m(col.b) - (col.b - box.b) - left
+		x0 := left + (r.x-box.a)*size/(box.b-box.a)
+		r.w = left + (r.x+r.w-box.a)*size/(box.b-box.a) - x0
 		r.x = x0
 	case anchorLeft:
 		r.x = A + r.x - box.a
@@ -537,8 +546,12 @@ func (p *page) with(a anchor, box span, fn func()) {
 }
 func (p *page) right(fn func()) { p.with(anchorRight, p.box, fn) }
 func (p *page) prop(fn func())  { p.with(anchorProp, p.box, fn) }
-func (p *page) left(fn func())  { p.with(anchorLeft, p.box, fn) }
-func (p *page) fill(fn func())  { p.with(anchorFill, p.box, fn) }
+
+// inner lays out fields side by side between a and b, aligned with the
+// lists and buttons of the same column at every width.
+func (p *page) inner(a, b int, fn func()) { p.with(anchorInner, span{a, b}, fn) }
+func (p *page) left(fn func())            { p.with(anchorLeft, p.box, fn) }
+func (p *page) fill(fn func())            { p.with(anchorFill, p.box, fn) }
 
 // Controls.
 func (p *page) child(cls, text string, style co.WS, ex co.WS_EX, it item, kind ctlKind) *control {

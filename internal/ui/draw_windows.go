@@ -86,6 +86,8 @@ func (a *app) drawButton(d *win.DRAWITEMSTRUCT) {
 	switch c.kind {
 	case ctlTab:
 		fg := muted
+		// The button covers the page's divider: continue it below the label.
+		cv.fillPx(win.RECT{Left: r.Left, Top: r.Bottom - cv.px(1), Right: r.Right, Bottom: r.Bottom}, line)
 		if c.hot && !c.selected {
 			fg = ink
 			cv.roundPx(win.RECT{Left: r.Left, Top: r.Top + cv.px(3), Right: r.Right, Bottom: r.Bottom - cv.px(5)}, cv.px(5), hoverFill, hoverFill)
@@ -109,7 +111,7 @@ func (a *app) drawButton(d *win.DRAWITEMSTRUCT) {
 		}
 		return
 	case ctlGhost:
-		bg, fg := white, labelInk
+		bg, fg := background, labelInk
 		if c.hot {
 			bg, fg = hoverFill, ink
 		}
@@ -117,7 +119,7 @@ func (a *app) drawButton(d *win.DRAWITEMSTRUCT) {
 			bg = pressFill
 		}
 		if disabled {
-			bg, fg = white, faint
+			bg, fg = background, faint
 		}
 		cv.roundPx(r, cv.px(5), bg, bg)
 		cv.textPx(r, font, fg, text, co.DT_CENTER)

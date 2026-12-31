@@ -302,8 +302,8 @@ func TestReviewSaveFlow(t *testing.T) {
 	// Auto-commit: the draft and the selected row follow the field.
 	f.task.set("Edited task")
 	f.task.change()
-	if f.draft.Company.Today[f.row].Task != "Edited task" || cellText(f.list, f.row, 1) != "Edited task" {
-		t.Fatal("auto-commit", cellText(f.list, f.row, 1))
+	if f.draft.Company.Today[f.row].Task != "Edited task" || cellText(f.list, f.row, 2) != "Edited task" {
+		t.Fatal("auto-commit", cellText(f.list, f.row, 2))
 	}
 	// An overflowing table appears as a 주의 finding.
 	for range f.draft.Mapping.Capacity(xlsx.TableToday) {

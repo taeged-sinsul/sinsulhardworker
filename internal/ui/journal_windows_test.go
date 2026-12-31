@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rodrigocfd/windigo/co"
+	"github.com/rodrigocfd/windigo/win"
 	"sinsulhardworker/internal/domain"
 	syncengine "sinsulhardworker/internal/sync"
 )
@@ -96,5 +98,42 @@ func TestReportsProgress(t *testing.T) {
 	a.reportsProgress(syncengine.ReportProgress{Done: 1, Total: 2, Restored: 1, Finished: true, Failed: true})
 	if a.statusTone != toneWarn {
 		t.Fatal("interrupted download reported as success", a.status)
+	}
+}
+
+func TestExportTime(t *testing.T) {
+	at := time.Date(2026, 12, 31, 10, 43, 49, 0, time.Local)
+	r := domain.ReportExportRecord{WorkDate: "2026-12-17", CompanySHA256: "x", CreatedAt: at}
+	if got := exportTime(r); got != "2026. 12. 31. (목) 10:43" {
+		t.Fatal("the saving day must be shown, not only the time", got)
+	}
+	placeholder := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	r = domain.ReportExportRecord{WorkDate: "2026-12-17", CreatedAt: placeholder}
+	if got := exportTime(r); got != historyImportedAt {
+		t.Fatal("placeholder time shown for an imported journal", got)
+	}
+}
+
+// Fields below the company list share its left and right edges at any width.
+func TestCompanyFieldsAlignWithList(t *testing.T) {
+	store, settings, dir := setupReport(t)
+	a := headlessApp(t, store, settings, dir, true)
+	a.draft = exportDraft(t, store, settings)
+	a.navigate(reviewTab)
+	f := a.review
+	for _, size := range []win.SIZE{{Cx: refW, Cy: refH}, {Cx: 1404, Cy: 761}, {Cx: 1920, Cy: 1009}} {
+		check(t, a.main.SetWindowPos(0, win.POINT{}, size, co.SWP_NOMOVE|co.SWP_NOZORDER|co.SWP_NOACTIVATE))
+		a.setFont()
+		f.layout()
+		list, first, last := f.locate(f.list.item), f.locate(f.category.item), f.locate(f.column.item)
+		if first.x != list.x || last.x+last.w != list.x+list.w {
+			t.Fatal(size, "list", list, "first", first, "last", last)
+		}
+	}
+	f.table = 0
+	f.draft.Company.Today = nil
+	f.render(0)
+	if enabled(f.remove.HWND) || rowPosition(f.row, 0) != "" {
+		t.Fatal("deleting offered without a row")
 	}
 }

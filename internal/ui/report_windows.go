@@ -270,18 +270,18 @@ func quickSaveHold(d *dual.DualDraft) string {
 
 type reviewForm struct {
 	*page
-	revision                                                                    int
-	personalFile, companyFile                                                   string
-	md, list, category, project, column, task, note, misc, findings, open, save *control
-	sections                                                                    []*control
-	table, row                                                                  int
-	folder                                                                      string
-	loading                                                                     bool
-	modified                                                                    bool               // edits since publishing, including during a history retry
-	savedAt                                                                     time.Time          // last export, zero before
-	unrecorded                                                                  *dual.ExportResult // published files not yet in history
-	exportRoot                                                                  string             // output root of unrecorded
-	findingRows                                                                 []reviewFinding
+	revision                                                                            int
+	personalFile, companyFile                                                           string
+	md, list, category, project, column, task, note, misc, findings, open, save, remove *control
+	sections                                                                            []*control
+	table, row                                                                          int
+	folder                                                                              string
+	loading                                                                             bool
+	modified                                                                            bool               // edits since publishing, including during a history retry
+	savedAt                                                                             time.Time          // last export, zero before
+	unrecorded                                                                          *dual.ExportResult // published files not yet in history
+	exportRoot                                                                          string             // output root of unrecorded
+	findingRows                                                                         []reviewFinding
 }
 
 var sectionNames = []string{"오늘", "내일", "이슈", "기타"}
@@ -358,14 +358,17 @@ func (p *page) reviewPage() {
 	// Company report.
 	p.card(636, 76, 500, 456)
 	p.title(656, 90, 240, "회사 제출용")
-	p.toned(900, 90, 216, 22, fontCaption, co.DT_RIGHT, func() string {
+	p.toned(836, 90, 280, 22, fontCaption, co.DT_RIGHT, func() string {
 		if d.Blocking() {
 			return reviewBlocking
 		}
-		return reviewRowsHint
+		return rowUsage(d.Counters[sectionKeys[f.table]])
 	}, func() int {
 		if d.Blocking() {
 			return red
+		}
+		if c := d.Counters[sectionKeys[f.table]]; c.Used > c.Capacity {
+			return warnInk
 		}
 		return muted
 	})
@@ -376,42 +379,19 @@ func (p *page) reviewPage() {
 		p.show(p.active)
 	})
 	p.group = 1
-	f.list = p.list(656, 162, 460, 116, []string{"구분", "업무"}, 92, 0)
+	f.list = p.list(656, 162, 460, 112, []string{"구분", "프로젝트", "업무"}, 84, 120, 0)
 	f.list.empty = "행이 없습니다. [+ 행 추가]로 추가하세요"
-	f.list.columnTone = []int{muted}
-	p.prop(func() {
-		p.text(656, 288, 222, 20, "업무 구분", fontBody, labelInk)
-		p.text(894, 288, 222, 20, "프로젝트", fontBody, labelInk)
-		field := func(x int, key, cue string) *control {
-			if v := d.Enums[key]; len(v) > 0 {
-				return p.combo(x, 310, 222, append([]string{""}, v...), 0)
-			}
-			return p.edit(x, 310, 222, fieldH, "").cue(cue)
-		}
-		f.category = field(656, ai.EnumCategory, cueCategory)
-		f.project = field(894, ai.EnumProject, cueProject)
-		p.text(656, 354, 300, 20, "업무 내용", fontBody, labelInk)
-		p.text(970, 354, 146, 20, "시간대 / 상태", fontBody, labelInk)
-		f.task = p.edit(656, 376, 300, 54, "").cue(cueTask)
-		vals := d.Enums[ai.EnumColumnD]
-		if len(vals) == 0 {
-			vals = []string{"오전", "오후", "종일"}
-			if d.Mapping.ColumnDMode == "status" {
-				vals = []string{"예정", "진행 중", "완료", "보류"}
-			}
-		}
-		f.column = p.combo(970, 376, 146, append([]string{""}, vals...), 0)
-		p.label(656, 440, 40, "비고")
-		f.note = p.edit(700, 440, 416, fieldH, "").cue(cueRowNote)
-	})
-	p.button(656, 484, 104, "+ 행 추가", false, func() {
+	f.list.columnTone = []int{muted, muted}
+	// Row actions sit under the list they change, above the row's fields.
+	p.button(656, 282, 104, "+ 행 추가", false, func() {
 		f.commit()
 		rows := f.rows()
 		*rows = append(*rows, ai.ReportRow{})
 		f.markModified()
 		f.render(len(*rows) - 1)
+		f.task.SetFocus()
 	})
-	p.danger(768, 484, 84, "행 삭제", func() {
+	f.remove = p.danger(768, 282, 84, "행 삭제", func() {
 		rows := f.rows()
 		if f.row >= 0 {
 			*rows = slices.Delete(*rows, f.row, f.row+1)
@@ -419,6 +399,40 @@ func (p *page) reviewPage() {
 			f.render(max(0, f.row-1))
 		}
 	})
+	p.right(func() {
+		p.dynamic(866, 282, 250, fieldH, fontCaption, muted, co.DT_RIGHT, func() string {
+			return rowPosition(f.row, len(*f.rows()))
+		})
+	})
+	p.text(656, 324, 460, 20, "업무 내용", fontBody, labelInk)
+	f.task = p.edit(656, 346, 460, 44, "").cue(cueTask)
+	p.inner(656, 1116, func() {
+		vals := d.Enums[ai.EnumColumnD]
+		columnTitle := "시간대"
+		if d.Mapping.ColumnDMode == "status" {
+			columnTitle = "상태"
+		}
+		if len(vals) == 0 {
+			vals = []string{"오전", "오후", "종일"}
+			if d.Mapping.ColumnDMode == "status" {
+				vals = []string{"예정", "진행 중", "완료", "보류"}
+			}
+		}
+		p.text(656, 396, 140, 20, "업무 구분", fontBody, labelInk)
+		p.text(808, 396, 176, 20, "프로젝트", fontBody, labelInk)
+		p.text(996, 396, 120, 20, columnTitle, fontBody, labelInk)
+		field := func(x, w int, key, cue string) *control {
+			if v := d.Enums[key]; len(v) > 0 {
+				return p.combo(x, 418, w, append([]string{""}, v...), 0)
+			}
+			return p.edit(x, 418, w, fieldH, "").cue(cue)
+		}
+		f.category = field(656, 140, ai.EnumCategory, cueCategory)
+		f.project = field(808, 176, ai.EnumProject, cueProject)
+		f.column = p.combo(996, 418, 120, append([]string{""}, vals...), 0)
+	})
+	p.text(656, 458, 460, 20, "비고", fontBody, labelInk)
+	f.note = p.edit(656, 480, 460, fieldH, "").cue(cueRowNote)
 	p.group = 2
 	f.misc = p.edit(656, 162, 460, 354, strings.Join(d.Company.Misc, "\n")).cue(cueMisc)
 	// Edits apply as they are typed: no separate apply step.
@@ -529,17 +543,40 @@ func (f *reviewForm) edited() {
 			// The first input on an empty table added a row.
 			f.list.rows(reviewCells(rows), f.row)
 		case f.row >= 0 && f.row < len(rows):
-			f.list.setCell(f.row, 0, rows[f.row].Category)
-			f.list.setCell(f.row, 1, rows[f.row].Task)
+			for i, v := range reviewCells(rows[f.row : f.row+1])[0] {
+				f.list.setCell(f.row, i, v)
+			}
 		}
 	}
 	f.recheck()
 }
 
+// rowUsage explains the used/capacity counter of the open section.
+func rowUsage(c dual.Counter) string {
+	if c.Used > c.Capacity {
+		return fmt.Sprintf(reviewRowsOver, c.Capacity, c.Used-c.Capacity)
+	}
+	return fmt.Sprintf(reviewRowsUsed, c.Capacity, c.Used)
+}
+
+// rowPosition names the row that the fields below the list edit.
+func rowPosition(row, count int) string {
+	if row < 0 || row >= count {
+		return ""
+	}
+	return fmt.Sprintf(reviewRowEditing, count, row+1)
+}
+
 func reviewCells(rows []ai.ReportRow) [][]string {
 	var cells [][]string
 	for _, r := range rows {
-		cells = append(cells, []string{r.Category, r.Task})
+		row := []string{r.Category, r.Project, r.Task}
+		for i, v := range row[:2] {
+			if strings.TrimSpace(v) == "" {
+				row[i] = "–"
+			}
+		}
+		cells = append(cells, row)
 	}
 	return cells
 }
@@ -553,6 +590,7 @@ func (f *reviewForm) recheck() {
 		tab.set(sectionNames[i] + "  " + d.Counter(sectionKeys[i]))
 	}
 	f.showWarnings()
+	f.remove.EnableWindow(f.table != 3 && f.row >= 0)
 	f.main.InvalidateRect(nil, false)
 }
 
@@ -638,6 +676,7 @@ func (f *reviewForm) render(index int) {
 		row = (*f.rows())[f.row]
 	}
 	f.list.rows(rows, f.row)
+	f.remove.EnableWindow(f.row >= 0)
 	set := func(c *control, key, v string) {
 		if vals := d.Enums[key]; len(vals) > 0 {
 			c.choose(slices.Index(vals, v) + 1)

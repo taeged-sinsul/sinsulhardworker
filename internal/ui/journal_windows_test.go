@@ -8,6 +8,7 @@ import (
 
 	"github.com/rodrigocfd/windigo/co"
 	"github.com/rodrigocfd/windigo/win"
+	"sinsulhardworker/internal/ai"
 	"sinsulhardworker/internal/domain"
 	syncengine "sinsulhardworker/internal/sync"
 )
@@ -136,4 +137,75 @@ func TestCompanyFieldsAlignWithList(t *testing.T) {
 	if enabled(f.remove.HWND) || rowPosition(f.row, 0) != "" {
 		t.Fatal("deleting offered without a row")
 	}
+}
+
+func TestMoveCompanyRows(t *testing.T) {
+	store, settings, dir := setupReport(t)
+	a := headlessApp(t, store, settings, dir, true)
+	a.draft = exportDraft(t, store, settings)
+	a.draft.Company.Today = []ai.ReportRow{{Task: "가", ColumnD: "오전"}, {Task: "나", ColumnD: "오후"}, {Task: "다"}}
+	a.navigate(reviewTab)
+	f := a.review
+	order := func(want string) {
+		t.Helper()
+		var draft, list string
+		for i, r := range f.draft.Company.Today {
+			draft += r.Task
+			list += cellText(f.list, i, 3)
+		}
+		if draft != want || list != want {
+			t.Fatal("order", draft, list, want)
+		}
+		if f.list.selectedRow() != f.row || f.task.text() != f.draft.Company.Today[f.row].Task {
+			t.Fatal("selection left the moved row", f.row, f.task.text())
+		}
+		if enabled(f.up.HWND) != (f.row > 0) || enabled(f.down.HWND) != (f.row < 2) {
+			t.Fatal("move buttons at row", f.row)
+		}
+	}
+	order("가나다")
+	if cellText(f.list, 0, 2) != "오전" || cellText(f.list, 1, 2) != "오후" || cellText(f.list, 2, 2) != "–" {
+		t.Fatal("time of day missing from the list")
+	}
+	f.move(-1) // already first
+	order("가나다")
+	f.move(1)
+	order("나가다")
+	f.move(1)
+	order("나다가")
+	f.move(1) // already last
+	order("나다가")
+	f.move(-1)
+	order("나가다")
+
+	// The saved workbook keeps the new order, and moving again needs a new save.
+	f.export()
+	a.workers.Wait()
+	a.drain()
+	records, err := store.ReportExports(a.draft.Date.Format(time.DateOnly))
+	check(t, err)
+	if len(records) != 1 {
+		t.Fatal(a.status)
+	}
+	saved, _, err := a.reopenDraft(records[0])
+	check(t, err)
+	if rows := saved.Company.Today; len(rows) != 3 || rows[0].Task != "나" || rows[0].ColumnD != "오후" || rows[1].Task != "가" || rows[1].ColumnD != "오전" || rows[2].Task != "다" {
+		t.Fatal("workbook order", rows)
+	}
+	f.move(1)
+	if !f.modified {
+		t.Fatal("moving a row of a saved report must ask for a new save")
+	}
+
+	// Issues have no time of day; the column goes and comes back.
+	f.commit()
+	f.table = 2
+	f.draft.Company.Issues = []ai.ReportRow{{Task: "이슈"}}
+	f.render(0)
+	if f.list.ncols != 3 || cellText(f.list, 0, 2) != "이슈" || enabled(f.up.HWND) || enabled(f.down.HWND) {
+		t.Fatal("issue columns", f.list.ncols)
+	}
+	f.table = 0
+	f.render(0)
+	order("나다가")
 }

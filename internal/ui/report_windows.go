@@ -270,19 +270,20 @@ func quickSaveHold(d *dual.DualDraft) string {
 
 type reviewForm struct {
 	*page
-	revision                                                                            int
-	personalFile, companyFile                                                           string
-	md, list, category, project, column, task, note, misc, findings, open, save, remove *control
-	sections                                                                            []*control
-	table, row                                                                          int
-	folder                                                                              string
-	exportID                                                                            string // the saved export on screen
-	loading                                                                             bool
-	modified                                                                            bool               // edits since publishing, including during a history retry
-	savedAt                                                                             time.Time          // last export, zero before
-	unrecorded                                                                          *dual.ExportResult // published files not yet in history
-	exportRoot                                                                          string             // output root of unrecorded
-	findingRows                                                                         []reviewFinding
+	revision                                                                                      int
+	personalFile, companyFile                                                                     string
+	md, list, category, project, column, task, note, misc, findings, open, save, remove, up, down *control
+	sections                                                                                      []*control
+	table, row                                                                                    int
+	columnTitle                                                                                   string // 시간대 or 상태, as the template uses the column
+	folder                                                                                        string
+	exportID                                                                                      string // the saved export on screen
+	loading                                                                                       bool
+	modified                                                                                      bool               // edits since publishing, including during a history retry
+	savedAt                                                                                       time.Time          // last export, zero before
+	unrecorded                                                                                    *dual.ExportResult // published files not yet in history
+	exportRoot                                                                                    string             // output root of unrecorded
+	findingRows                                                                                   []reviewFinding
 }
 
 var sectionNames = []string{"오늘", "내일", "이슈", "기타"}
@@ -388,9 +389,13 @@ func (p *page) reviewPage() {
 		p.show(p.active)
 	})
 	p.group = 1
-	f.list = p.list(656, 162, 460, 112, []string{"구분", "프로젝트", "업무"}, 84, 120, 0)
+	f.columnTitle = "시간대"
+	if d.Mapping.ColumnDMode == "status" {
+		f.columnTitle = "상태"
+	}
+	headers, widths := f.listColumns()
+	f.list = p.list(656, 162, 460, 112, headers, widths...)
 	f.list.empty = "행이 없습니다. [+ 행 추가]로 추가하세요"
-	f.list.columnTone = []int{muted, muted}
 	// Row actions sit under the list they change, above the row's fields.
 	p.button(656, 282, 104, "+ 행 추가", false, func() {
 		f.commit()
@@ -400,7 +405,9 @@ func (p *page) reviewPage() {
 		f.render(len(*rows) - 1)
 		f.task.SetFocus()
 	})
-	f.remove = p.danger(768, 282, 84, "행 삭제", func() {
+	f.up = p.button(768, 282, 52, "위로", false, func() { f.move(-1) })
+	f.down = p.button(826, 282, 60, "아래로", false, func() { f.move(1) })
+	f.remove = p.danger(894, 282, 84, "행 삭제", func() {
 		rows := f.rows()
 		if f.row >= 0 {
 			*rows = slices.Delete(*rows, f.row, f.row+1)
@@ -409,7 +416,7 @@ func (p *page) reviewPage() {
 		}
 	})
 	p.right(func() {
-		p.dynamic(866, 282, 250, fieldH, fontCaption, muted, co.DT_RIGHT, func() string {
+		p.dynamic(982, 282, 134, fieldH, fontCaption, muted, co.DT_RIGHT, func() string {
 			return rowPosition(f.row, len(*f.rows()))
 		})
 	})
@@ -417,10 +424,6 @@ func (p *page) reviewPage() {
 	f.task = p.edit(656, 346, 460, 44, "").cue(cueTask)
 	p.inner(656, 1116, func() {
 		vals := d.Enums[ai.EnumColumnD]
-		columnTitle := "시간대"
-		if d.Mapping.ColumnDMode == "status" {
-			columnTitle = "상태"
-		}
 		if len(vals) == 0 {
 			vals = []string{"오전", "오후", "종일"}
 			if d.Mapping.ColumnDMode == "status" {
@@ -429,7 +432,7 @@ func (p *page) reviewPage() {
 		}
 		p.text(656, 396, 140, 20, "업무 구분", fontBody, labelInk)
 		p.text(808, 396, 176, 20, "프로젝트", fontBody, labelInk)
-		p.text(996, 396, 120, 20, columnTitle, fontBody, labelInk)
+		p.text(996, 396, 120, 20, f.columnTitle, fontBody, labelInk)
 		field := func(x, w int, key, cue string) *control {
 			if v := d.Enums[key]; len(v) > 0 {
 				return p.combo(x, 418, w, append([]string{""}, v...), 0)
@@ -498,6 +501,32 @@ func (f *reviewForm) rows() *[]ai.ReportRow {
 	r := &f.draft.Company
 	return []*[]ai.ReportRow{&r.Today, &r.Tomorrow, &r.Issues}[f.table]
 }
+
+// listColumns shows 시간대 (or 상태) except for issues, which have no such column.
+func (f *reviewForm) listColumns() ([]string, []int) {
+	if f.table == 2 {
+		return []string{"구분", "프로젝트", "업무"}, []int{84, 120, 0}
+	}
+	return []string{"구분", "프로젝트", f.columnTitle, "업무"}, []int{84, 120, 64, 0}
+}
+
+// move swaps the edited row with a neighbor. Rows are written to the
+// workbook in this order.
+func (f *reviewForm) move(by int) {
+	f.commit()
+	rows, to := *f.rows(), f.row+by
+	if f.row < 0 || to < 0 || to >= len(rows) {
+		return
+	}
+	rows[f.row], rows[to] = rows[to], rows[f.row]
+	f.markModified()
+	f.render(to)
+	if to == 0 || to == len(rows)-1 {
+		// The pressed button may now be disabled, which would strand the focus.
+		f.list.SetFocus()
+	}
+}
+
 func (f *reviewForm) commit() {
 	d := f.draft
 	d.PersonalMarkdown = f.md.text()
@@ -550,9 +579,9 @@ func (f *reviewForm) edited() {
 		switch {
 		case before < 0 && f.row >= 0:
 			// The first input on an empty table added a row.
-			f.list.rows(reviewCells(rows), f.row)
+			f.list.rows(f.cells(rows), f.row)
 		case f.row >= 0 && f.row < len(rows):
-			for i, v := range reviewCells(rows[f.row : f.row+1])[0] {
+			for i, v := range f.cells(rows[f.row : f.row+1])[0] {
 				f.list.setCell(f.row, i, v)
 			}
 		}
@@ -576,11 +605,14 @@ func rowPosition(row, count int) string {
 	return fmt.Sprintf(reviewRowEditing, count, row+1)
 }
 
-func reviewCells(rows []ai.ReportRow) [][]string {
+func (f *reviewForm) cells(rows []ai.ReportRow) [][]string {
 	var cells [][]string
 	for _, r := range rows {
-		row := []string{r.Category, r.Project, r.Task}
-		for i, v := range row[:2] {
+		row := []string{r.Category, r.Project, r.ColumnD, r.Task}
+		if f.table == 2 {
+			row = slices.Delete(row, 2, 3)
+		}
+		for i, v := range row[:len(row)-1] {
 			if strings.TrimSpace(v) == "" {
 				row[i] = "–"
 			}
@@ -599,8 +631,15 @@ func (f *reviewForm) recheck() {
 		tab.set(sectionNames[i] + "  " + d.Counter(sectionKeys[i]))
 	}
 	f.showWarnings()
-	f.remove.EnableWindow(f.table != 3 && f.row >= 0)
+	f.enableRowActions()
 	f.main.InvalidateRect(nil, false)
+}
+
+func (f *reviewForm) enableRowActions() {
+	open := f.table != 3 && f.row >= 0
+	f.remove.EnableWindow(open)
+	f.up.EnableWindow(open && f.row > 0)
+	f.down.EnableWindow(open && f.row < len(*f.rows())-1)
 }
 
 // reviewFinding is one row of the 검토 결과 list.
@@ -678,14 +717,17 @@ func (f *reviewForm) render(index int) {
 	}
 	f.active = 1
 	d := f.draft
-	rows := reviewCells(*f.rows())
+	rows := f.cells(*f.rows())
 	var row ai.ReportRow
 	if len(rows) > 0 {
 		f.row = min(max(index, 0), len(rows)-1)
 		row = (*f.rows())[f.row]
 	}
+	headers, widths := f.listColumns()
+	f.relist(f.list, headers, widths)
+	f.list.columnTone = []int{muted, muted, muted}[:len(headers)-1]
 	f.list.rows(rows, f.row)
-	f.remove.EnableWindow(f.row >= 0)
+	f.enableRowActions()
 	set := func(c *control, key, v string) {
 		if vals := d.Enums[key]; len(vals) > 0 {
 			c.choose(slices.Index(vals, v) + 1)

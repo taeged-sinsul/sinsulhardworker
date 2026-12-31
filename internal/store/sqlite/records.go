@@ -166,8 +166,32 @@ func (s *Store) SaveReportExportRecordOnce(ctx context.Context, v domain.ReportE
 }
 
 func (s *Store) ReportExports(date string) ([]domain.ReportExportRecord, error) {
+	return s.reportExports("work_date=? AND deleted_at='' ORDER BY created_at,id", date)
+}
+
+// AllReportExports lists every export, grouped by day in saving order.
+func (s *Store) AllReportExports() ([]domain.ReportExportRecord, error) {
+	return s.reportExports("deleted_at='' ORDER BY work_date,created_at,id")
+}
+
+// LatestReportDate returns the last recorded report day before date, or "".
+func (s *Store) LatestReportDate(date string) (string, error) {
+	var day sql.NullString
+	err := s.db.QueryRow("SELECT max(work_date) FROM report_exports WHERE deleted_at='' AND work_date<?", date).Scan(&day)
+	return day.String, err
+}
+
+// LinkReportFiles stores local file locations. They mean nothing on another
+// device, so this neither bumps the revision nor queues a sync operation.
+func (s *Store) LinkReportFiles(v domain.ReportExportRecord) error {
+	s.storeReportPaths(&v)
+	_, err := s.db.Exec("UPDATE report_exports SET output_dir=?,personal_path=?,company_path=? WHERE id=?", v.OutputDir, v.PersonalPath, v.CompanyPath, v.ID)
+	return err
+}
+
+func (s *Store) reportExports(where string, args ...any) ([]domain.ReportExportRecord, error) {
 	return collect(s, `SELECT id,coalesce(uid,''),work_date,output_dir,personal_path,company_path,personal_sha256,company_sha256,created_at
- FROM report_exports WHERE work_date=? AND deleted_at='' ORDER BY id`, func(row scanner) (domain.ReportExportRecord, error) {
+ FROM report_exports WHERE `+where, func(row scanner) (domain.ReportExportRecord, error) {
 		var v domain.ReportExportRecord
 		var at int64
 		err := row.Scan(&v.ID, &v.UID, &v.WorkDate, &v.OutputDir, &v.PersonalPath, &v.CompanyPath, &v.PersonalSHA256, &v.CompanySHA256, &at)
@@ -176,7 +200,7 @@ func (s *Store) ReportExports(date string) ([]domain.ReportExportRecord, error) 
 		v.PersonalPath = s.paths.ResolveLocal(v.PersonalPath)
 		v.CompanyPath = s.paths.ResolveLocal(v.CompanyPath)
 		return v, err
-	}, date)
+	}, args...)
 }
 
 func (s *Store) DeleteReportExportRecord(id int64) error {

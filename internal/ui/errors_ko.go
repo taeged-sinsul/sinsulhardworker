@@ -250,30 +250,39 @@ const (
 
 // Journal, review and history text.
 const (
-	memoToday        = "오늘의 메모"
-	memoSaving       = "메모 저장 중…"
-	memoSaved        = "메모 자동 저장됨"
-	memoSaveFailed   = "저장 실패"
-	draftResume      = "검토 중인 초안 · 이어서 편집"
-	workAdded        = "일회성 알림을 추가했습니다."
-	routineSaved     = "반복 알림을 저장했습니다."
-	routineDeleted   = "반복 알림을 삭제했습니다."
-	reviewBlocking   = "저장 전 확인 필요"
-	reviewRowsHint   = "행 수 = 사용 / 템플릿 칸"
-	reviewNoFindings = "확인할 항목이 없습니다."
-	reviewSavedPill  = "✓ 저장됨 %s"
-	reviewHistory    = "이력에서 보기"
-	historyNotes     = "메모 · 완료"
-	historySaved     = "저장한 일지"
-	historyOpenDay   = "이 날짜 일지 열기"
-	historyReports   = "보고서 %d"
-	historyImport    = "지난 일지 가져오기"
-	historyImported  = "일지 %d개를 가져왔습니다."
-	historySkipped   = " 이미 다른 내용으로 저장된 날짜 %d개는 건너뛰었습니다."
-	historyArchived  = " 클라우드에 %d개를 올렸습니다."
-	historyUnsent    = " 클라우드 업로드는 %d개가 남았습니다. 같은 파일을 다시 가져오면 이어서 올립니다."
-	historyPersonal  = "개인 일지만 있음"
-	historyNoReport  = "이 날짜에 저장한 일지가 없습니다."
+	memoToday          = "오늘의 메모"
+	memoSaving         = "메모 저장 중…"
+	memoSaved          = "메모 자동 저장됨"
+	memoSaveFailed     = "저장 실패"
+	draftResume        = "검토 중인 초안 · 이어서 편집"
+	workAdded          = "일회성 알림을 추가했습니다."
+	routineSaved       = "반복 알림을 저장했습니다."
+	routineDeleted     = "반복 알림을 삭제했습니다."
+	reviewBlocking     = "저장 전 확인 필요"
+	reviewRowsHint     = "행 수 = 사용 / 템플릿 칸"
+	reviewNoFindings   = "확인할 항목이 없습니다."
+	reviewSavedPill    = "✓ 저장됨 %s"
+	reviewHistory      = "이력에서 보기"
+	historyNotes       = "메모 · 완료"
+	historySaved       = "저장한 일지"
+	historyOpenDay     = "이 날짜 일지 열기"
+	historyReports     = "보고서 %d"
+	historyImport      = "지난 일지 가져오기"
+	historyImported    = "일지 %d개를 가져왔습니다."
+	historySkipped     = " 이미 다른 내용으로 저장된 날짜 %d개는 건너뛰었습니다."
+	historyArchived    = " 클라우드에 %d개를 올렸습니다."
+	historyUnsent      = " 클라우드 업로드는 %d개가 남았습니다. 같은 파일을 다시 가져오면 이어서 올립니다."
+	historyPersonal    = "개인 일지만 있음"
+	historyNoCompany   = "회사 보고서 파일 없음"
+	historyMissing     = "이 PC에 일지 파일이 없습니다.\n\n로그인되어 있으면 클라우드에서 자동으로 받아옵니다. 클라우드에도 없으면 [이 날짜 일지 열기]를 눌러 메모를 적고 다시 저장해 주세요."
+	journalView        = "작성된 일지 보기"
+	journalMemo        = "메모로 돌아가기"
+	journalDateBad     = "날짜는 2026-01-31처럼 입력해 주세요."
+	reportsLoading     = "저장했던 일지를 받는 중입니다… %d/%d"
+	reportsNone        = "클라우드에 받을 일지가 더 없습니다."
+	reportsInterrupted = "일지 받기가 중단됐습니다. %d개를 받았고 나머지는 잠시 후 이어서 받습니다."
+	reportsRestored    = "저장했던 일지와 보고서 파일 %d개를 불러왔습니다."
+	historyNoReport    = "이 날짜에 저장한 일지가 없습니다."
 )
 
 // Report export and history recording. Files are published first and
@@ -737,6 +746,13 @@ func warningTextKO(w dual.Warning) string {
 		text = fmt.Sprintf("‘%s’은(는) 어제 계획과 같지만 오늘 메모에 완료 근거가 없습니다.", nth(q, 0))
 	case "carry_unresolved":
 		text = fmt.Sprintf("어제 계획한 ‘%s’이(가) 오늘 보고서에 없습니다. 완료했는지 확인해 주세요.", nth(q, 0))
+	case "previous_missing":
+		f := strings.Fields(w.Message)
+		if from := f[len(f)-1]; from != "-" {
+			text = fmt.Sprintf("%s 일지 파일이 이 PC에 없어 %s 일지에서 이어 썼습니다. 그날 일지를 먼저 저장하면 더 정확합니다.", nth(f, 1), from)
+		} else {
+			text = fmt.Sprintf("%s 일지 파일이 이 PC에 없어 이전 업무를 이어 쓰지 못했습니다.", nth(f, 1))
+		}
 	case "carry_restored":
 		n, _, _ := strings.Cut(w.Message, " ")
 		text = fmt.Sprintf("초안에서 빠진 이전 일지 업무 %s건을 다시 넣었습니다. 끝난 업무면 지워 주세요.", n)

@@ -130,7 +130,9 @@ func resolvePrevious(root, author string, before time.Time) (exportPair, error) 
 				continue
 			}
 			if n == idx && (strings.Contains(stem, j.Date.Format("060102")) || strings.Contains(stem, date)) {
-				companion = true
+				// Restored workbooks sit beside their journal in the month folder
+				// without a sidecar. The journal is complete on its own.
+				companion = companion || j.Layout != markdown.LayoutMonthFolder
 			}
 			if ext != ".json" {
 				continue

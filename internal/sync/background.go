@@ -169,6 +169,11 @@ func (e *Engine) loop(ctx context.Context) {
 		if (result.Pulled > 0 || result.Templates > 0) && e.OnData != nil {
 			e.OnData()
 		}
+		if err == nil {
+			attempt, cancel := context.WithTimeout(ctx, 10*time.Minute)
+			_, _ = e.RestoreReports(attempt)
+			cancel()
+		}
 		remote, ok := e.remote.(realtimeRemote)
 		if !ok || err != nil || ctx.Err() != nil {
 			continue

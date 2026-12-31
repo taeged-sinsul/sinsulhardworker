@@ -40,7 +40,7 @@ $env:CGO_ENABLED = '0'
 go test -count=1 ./...
 go vet ./...
 go generate ./cmd/sinsulhardworker
-go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.4.1" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
+go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.4.2" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
 node --test server/pocketbase/test/*.test.mjs
 ```
 
@@ -85,11 +85,15 @@ Choose PocketBase, direct access or disabled mode in 설정 → 연동. Flow 캘
 
 The default company template mapping expects the 일일업무보고 sheet, with rows 6–13 for today, 16–20 for tomorrow, 23–26 for issues, and A29 for miscellaneous notes. Use 검사 in 설정 → 템플릿 to check dropdowns and layout. The personal Markdown template is optional.
 
-Choose 최근 일지 열기 to return to the current draft or saved pair. If the company template is missing, choose it in 설정 → 템플릿 first. Privacy findings, missing company entries or excess rows need review. Saving writes the Markdown, workbook and JSON sidecar in `data\reports\{yymmdd}_업무일지\`. The journal is `{yyyy-mm-dd}.md`. The workbook is `{author}_{yymmdd}.xlsx`, or `일일업무보고_{yymmdd}.xlsx` when the sanitized author name is empty. The JSON sidecar uses the same base name as the workbook. Existing reports receive a shared collision suffix. History previews the journal and links to the export directory.
+Choose 최근 일지 to return to the current draft or saved pair. If the company template is missing, choose it in 설정 → 템플릿 first. Privacy findings, missing company entries or excess rows need review. Saving writes the Markdown, workbook and JSON sidecar in `data\reports\{yymmdd}_업무일지\`. The journal is `{yyyy-mm-dd}.md`. The workbook is `{author}_{yymmdd}.xlsx`, or `일일업무보고_{yymmdd}.xlsx` when the sanitized author name is empty. The JSON sidecar uses the same base name as the workbook. Existing reports receive a shared collision suffix. History previews the journal and links to the export directory.
 
 ### Earlier journals and carried work
 
 In 일지 보관함 choose 지난 일지 가져오기 and pick a ZIP of journals or one Markdown file. Files must be named `YYYY-MM-DD.md`; folders inside the ZIP do not matter. They are copied to `data\reports\YYYY-MM\`, added to the history and, when 일지 저장 시 S3에 업로드 is on and you are signed in, uploaded to your cloud archive. A date that already has a different journal is skipped, never overwritten. Import the same file again to resume an interrupted upload.
+
+Signing in on another PC, or 서버에서 전체 복구, also brings back saved journals and workbooks. The app reconnects files already in `data\reports\` and downloads the rest from your cloud archive to `data\reports\YYYY-MM\`, checking each checksum and never overwriting a local file. Only reports that were uploaded can be downloaded.
+
+In 업무 일지, type a date beside 오늘 and press Enter to write or rewrite the journal of an earlier day. If the day already has one, 작성된 일지 보기 switches between it and the memo.
 
 A new draft starts from the journal with the latest work date before its own, whether the app wrote it or you did. Unfinished `- [ ]` items under headings containing 진행 중, 예정/내일/이번 주/다음 주, 대기, 장기 or 반복 carry over with their details. If an AI draft leaves one out, the app puts it back and lists this in the review. Items finished today or marked `[O]` stop carrying over. Section 7 keeps its overtime rows, running total and free-form leave notes.
 

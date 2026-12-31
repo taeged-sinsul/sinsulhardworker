@@ -16,16 +16,17 @@ import (
 // create a toast.
 
 const (
-	toastTimer  = 3
-	toastSteps  = 4                     // alpha steps per fade
-	toastStep   = 30 * time.Millisecond // 4 x 30 ms = 120 ms fades
-	toastTop    = 12                    // DIP below the client top
-	toastMinW   = 280
-	toastMaxW   = 440
-	toastPad    = 14
-	toastGlyphW = 28
-	toastLines  = 3
-	coalesceGap = time.Second
+	toastTimer    = 3
+	toastSteps    = 4                     // alpha steps per fade
+	toastStep     = 30 * time.Millisecond // 4 x 30 ms = 120 ms fades
+	toastSpinStep = 100 * time.Millisecond
+	toastTop      = 12 // DIP below the client top
+	toastMinW     = 280
+	toastMaxW     = 440
+	toastPad      = 14
+	toastGlyphW   = 28
+	toastLines    = 3
+	coalesceGap   = time.Second
 )
 
 // Toast phases.
@@ -157,6 +158,8 @@ func (a *app) holdToast() {
 	a.toast.KillTimer(toastTimer)
 	if d := toastDuration(a.toastTone); d > 0 {
 		a.toast.SetTimer(toastTimer, int(d/time.Millisecond))
+	} else if a.toastTone == toneBusy {
+		a.toast.SetTimer(toastTimer, int(toastSpinStep/time.Millisecond))
 	}
 }
 
@@ -188,6 +191,11 @@ func (a *app) toastTick() {
 			a.holdToast()
 		}
 	case toastHold:
+		if a.toastTone == toneBusy {
+			a.toastSpin = (a.toastSpin + 1) % len(spinnerDots)
+			a.toast.InvalidateRect(nil, false)
+			return
+		}
 		a.hideToast()
 	case toastFadeOut:
 		a.toastAlpha = max(a.toastAlpha-1, 0)
@@ -252,11 +260,28 @@ func (a *app) placeToast() {
 		co.SWP_NOACTIVATE|co.SWP_NOZORDER|co.SWP_NOOWNERZORDER)
 }
 
+// spinnerDots are the eight dot centres of a spinner, clockwise from the top.
+var spinnerDots = [...][2]int{{0, -7}, {5, -5}, {7, 0}, {5, 5}, {0, 7}, {-5, 5}, {-7, 0}, {-5, -5}}
+
+// spinner draws a ring of dots whose dark head moves one dot per frame.
+func (c canvas) spinner(x, y, frame int) {
+	shades := [...]int{blue, 0x5b8fdc, 0x86aee6, 0xa9c5ee}
+	for i, d := range spinnerDots {
+		age := (frame - i + len(spinnerDots)) % len(spinnerDots)
+		shade := shades[min(age, len(shades)-1)]
+		c.round(x+d[0]-2, y+d[1]-2, 4, 4, 4, shade, shade)
+	}
+}
+
 func (a *app) paintToast(c canvas, width, height int) {
 	s := a.toastTone.style()
 	c.framePx(c.rect(0, 0, width, height), s.line)
 	c.box(0, 0, 3, height, s.ink)
-	c.text(toastPad, toastPad-4, toastGlyphW-6, 24, fontToast, s.ink, a.toastTone.glyph(), co.DT_CENTER)
+	if a.toastTone == toneBusy {
+		c.spinner(toastPad+(toastGlyphW-6)/2, toastPad+8, a.toastSpin)
+	} else {
+		c.text(toastPad, toastPad-4, toastGlyphW-6, 24, fontToast, s.ink, a.toastTone.glyph(), co.DT_CENTER)
+	}
 	x := toastPad + toastGlyphW
 	c.text(x, toastPad-2, width-x-toastPad, height-toastPad*2+4, fontBody, ink, a.toastText, co.DT_WORDBREAK|co.DT_END_ELLIPSIS)
 }

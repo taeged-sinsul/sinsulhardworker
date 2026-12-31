@@ -47,6 +47,7 @@ type app struct {
 	keyMissing          bool
 	keyEpoch            uint64
 	syncStatus          domain.SyncStatus
+	reports             syncengine.ReportProgress // saved files being downloaded
 	syncBusy, restoring bool
 	Options
 	main, popup                   win.HWND
@@ -109,6 +110,7 @@ type app struct {
 	toastAt     time.Time
 	toastPhase  int
 	toastAlpha  int
+	toastSpin   int // frame of the busy spinner
 }
 
 // The scheduler plans and dispatches on the window thread. A cancelled timer

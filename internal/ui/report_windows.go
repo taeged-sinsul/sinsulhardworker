@@ -79,10 +79,12 @@ func generateDraft(ctx context.Context, store *sqlite.Store, paths domain.Portab
 	if len(in.CompanyTemplate) == 0 {
 		return nil, ko("회사 템플릿 파일이 비어 있습니다.")
 	}
-	if _, err = os.Stat(paths.ReportsDir()); err == nil {
-		in.JournalRoot = paths.ReportsDir()
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err = os.MkdirAll(paths.ReportsDir(), 0755); err != nil {
 		return nil, step("보고서 폴더를 확인하지 못했습니다.", err)
+	}
+	in.JournalRoot = paths.ReportsDir()
+	if in.LastReportDate, err = store.LatestReportDate(day.Format(time.DateOnly)); err != nil {
+		return nil, step("이전 일지 기록을 확인하지 못했습니다.", err)
 	}
 	n, err := store.DailyNote(day.Format(time.DateOnly))
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -226,13 +228,13 @@ func (a *app) startReport(save bool) {
 				if a.tab == reviewTab {
 					a.message(d.status)
 				} else {
-					a.message("미리보기가 준비되었습니다. 메모 화면에서 [최근 일지 열기]를 누르세요.")
+					a.message("미리보기가 준비되었습니다. 메모 화면에서 [최근 일지]를 누르세요.")
 				}
 				return
 			}
 			if msg := quickSaveHold(d.DualDraft); msg != "" {
 				if a.tab != reviewTab {
-					msg += " 메모 화면에서 [최근 일지 열기]를 누르세요."
+					msg += " 메모 화면에서 [최근 일지]를 누르세요."
 				}
 				a.caution(ko(msg))
 				return

@@ -4,6 +4,7 @@
 package dual
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -57,6 +58,7 @@ type Input struct {
 	Overtime *markdown.OvertimeRow // today's overtime entry, if any
 
 	JournalRoot      string // previous journals + sidecars are searched here
+	LastReportDate   string // last recorded report day before Date, if known
 	PreviousJournal  string // optional override of the discovered journal text
 	PreviousPath     string // file name reference for the override
 	PreviousSidecar  *CompanySidecar
@@ -181,6 +183,7 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 	if in.Privacy != nil {
 		cfg = *in.Privacy
 	}
+	prevDate := ""
 	prevText, prevName, sc := in.PreviousJournal, in.PreviousPath, in.PreviousSidecar
 	if in.JournalRoot != "" && (prevText == "" || sc == nil) {
 		pair, err := resolvePrevious(in.JournalRoot, in.Author, in.Date)
@@ -198,9 +201,13 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 				if err != nil {
 					return nil, err
 				}
+				prevDate = pair.journal.Date.Format(time.DateOnly)
 				prevText, prevName, d.PreviousJournalPath = string(b), filepath.Base(pair.journal.Path), pair.journal.Path
 			}
 		}
+	}
+	if in.LastReportDate != "" && in.JournalRoot != "" && prevDate < in.LastReportDate {
+		warn("previous_missing", SeverityWarn, "", "journal %s is recorded but its file is missing; continued from %s", in.LastReportDate, cmp.Or(prevDate, "-"))
 	}
 	previous := ai.SplitPreviousJournal(prevText, cfg)
 	safePrev := previous.Safe

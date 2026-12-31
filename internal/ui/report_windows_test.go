@@ -557,7 +557,7 @@ func TestShorthandFormSubmission(t *testing.T) {
 	// 빠른 추가 on 오늘: a time error never mentions a date.
 	a.navigate(0)
 	in = edits(a.pages[0])
-	quick, quickAlarm := in[1], in[2]
+	quick, quickAlarm := in[2], in[3] // after the day and the memo
 	quick.set("빠른 업무")
 	quickAlarm.set("9시 75분")
 	enter(quick)

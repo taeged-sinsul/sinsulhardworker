@@ -191,3 +191,38 @@ func TestStandaloneFallback(t *testing.T) {
 		}
 	}
 }
+
+// After a login on another PC the month folder holds the downloaded journal
+// and workbook, without the sidecar that a local export has.
+func TestCarryFromRestoredReports(t *testing.T) {
+	root := t.TempDir()
+	in := baseInput(t, root)
+	day := in.Date.AddDate(0, 0, -1)
+	dir := filepath.Join(root, day.Format("2006-01"))
+	must(t, os.MkdirAll(dir, 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, day.Format(time.DateOnly)+".md"), []byte("# journal\n## 5. 업무 상태 및 다음 액션\n### 5.2. 현재 진행 중\n- [ ] restoredTask\n"), 0o600))
+	must(t, os.WriteFile(filepath.Join(dir, "report_"+day.Format("060102")+".xlsx"), []byte("workbook"), 0o600))
+	missing := func(last time.Time) string {
+		t.Helper()
+		in.LastReportDate = last.Format(time.DateOnly)
+		d, err := (&Generator{}).Generate(t.Context(), in)
+		must(t, err)
+		if len(d.CarryOver) != 1 || d.CarryOver[0].Text != "restoredTask" {
+			t.Fatal(d.CarryOver)
+		}
+		for _, w := range d.Warnings {
+			if w.Code == "previous_missing" {
+				return w.Message
+			}
+		}
+		return ""
+	}
+	if w := missing(day); w != "" {
+		t.Fatal(w)
+	}
+	// History lists a later report whose file is not on this PC.
+	in.Date = in.Date.AddDate(0, 0, 1)
+	if w := missing(in.Date.AddDate(0, 0, -1)); !strings.HasSuffix(w, day.Format(time.DateOnly)) {
+		t.Fatal(w)
+	}
+}

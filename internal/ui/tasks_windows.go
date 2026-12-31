@@ -88,25 +88,60 @@ func dayLabel(t time.Time) string {
 func (p *page) journal() {
 	p.cols = []span{{contentL, 774}, {790, contentR}}
 	p.yb = 288
+	var date, saved, toggle *control
+	journal, shownDay, viewing := "", "", false
+	view := func(on bool) {
+		viewing = on
+		toggle.set(map[bool]string{false: journalView, true: journalMemo}[on])
+		p.reshow()
+	}
 	p.left(func() {
 		p.dynamic(248, 21, 222, 36, fontPage, ink, 0, func() string { return dayLabel(p.day) })
 		p.iconButton(473, 22, 34, "\ue76b", func() { p.switchDay(p.day.AddDate(0, 0, -1)) })
 		p.iconButton(513, 22, 34, "\ue76c", func() { p.switchDay(p.day.AddDate(0, 0, 1)) })
 		p.button(555, 22, 62, "오늘", false, func() { p.switchDay(time.Now()) })
+		// Enter opens the typed day, for writing an earlier journal.
+		date = p.dateEdit(625, 22, 112, "")
+		date.submit = func() {
+			day, err := time.ParseInLocation(time.DateOnly, date.committed(), time.Local)
+			if err != nil {
+				p.caution(ko(journalDateBad))
+				return
+			}
+			p.switchDay(day)
+		}
 	})
 	p.with(anchorRight, span{contentL, contentR}, func() {
 		p.when(func() bool { return p.draft != nil }, func() {
-			p.infoButton(864, 22, 144, "최근 일지 열기", func() { p.navigate(reviewTab) })
+			p.infoButton(912, 22, 96, "최근 일지", func() { p.navigate(reviewTab) })
 		})
 		p.button(1018, 22, 118, "양식 설정", false, func() { p.openSettings(groupTemplate) })
 	})
 	p.card(248, 76, 526, 574)
-	p.dynamic(268, 93, 245, 24, fontSection, ink, 0, func() string { return memoTitle(p.day, time.Now()) })
+	p.dynamic(268, 93, 190, 24, fontSection, ink, 0, func() string {
+		if viewing {
+			return p.day.Format("1월 2일") + " 작성된 일지"
+		}
+		return memoTitle(p.day, time.Now())
+	})
 	p.right(func() {
-		p.toned(534, 93, 220, 24, fontCaption, co.DT_RIGHT, func() string { return p.saved }, func() int { return savedInk(p.saved) })
+		p.when(func() bool { return journal == "" }, func() {
+			p.toned(534, 93, 220, 24, fontCaption, co.DT_RIGHT, func() string { return p.saved }, func() int { return savedInk(p.saved) })
+		})
+		p.when(func() bool { return journal != "" && !viewing }, func() {
+			p.toned(502, 93, 110, 24, fontCaption, co.DT_RIGHT, func() string { return p.saved }, func() int { return savedInk(p.saved) })
+		})
+		p.when(func() bool { return journal != "" }, func() {
+			toggle = p.button(622, 88, 132, journalView, false, func() { view(!viewing) })
+		})
 	})
 	p.line(249, 130, 524)
-	p.note = p.notepad(258, 140, 506, 426, "").cue("편하게 적어 두세요.\r\n\r\n예) 오전 회의, 자료 검토\r\n     오후 테스트 완료\r\n     내일 수정본 전달")
+	p.when(func() bool { return viewing }, func() {
+		saved = p.edit(258, 140, 506, 426, "", co.ES_READONLY)
+		saved.bare = true
+	})
+	p.when(func() bool { return !viewing }, func() { p.note = p.notepad(258, 140, 506, 426, "") })
+	p.note.cue("편하게 적어 두세요.\r\n\r\n예) 오전 회의, 자료 검토\r\n     오후 테스트 완료\r\n     내일 수정본 전달")
 	p.note.change = func() {
 		if p.loading {
 			return
@@ -213,9 +248,42 @@ func (p *page) journal() {
 			rows = append(rows, []string{workTime(i), oneOffStatus(i), i.Title})
 		}
 		tasks.rows(rows, -1)
+		day := p.day.Format(time.DateOnly)
+		text := p.savedJournal(day)
+		if day != shownDay || text != journal {
+			// Open the finished journal only when there is no memo to work on.
+			changed := day != shownDay
+			if changed {
+				date.set(day)
+			}
+			appeared := journal == "" && text != ""
+			journal, shownDay = text, day
+			saved.set(text)
+			if changed || appeared || text == "" {
+				view(text != "" && strings.TrimSpace(p.note.text()) == "")
+			}
+		}
 		p.reshow()
 		p.main.InvalidateRect(nil, false)
 	}
+}
+
+// savedJournal is the latest readable journal saved for a day, or "".
+func (p *page) savedJournal(day string) string {
+	exports, err := p.store.ReportExports(day)
+	if err != nil {
+		p.fault(step("저장한 보고서 목록을 불러오지 못했습니다.", err))
+		return ""
+	}
+	for i := len(exports) - 1; i >= 0; i-- {
+		if exports[i].PersonalPath == "" {
+			continue
+		}
+		if b, err := os.ReadFile(exports[i].PersonalPath); err == nil {
+			return string(b)
+		}
+	}
+	return ""
 }
 
 func workTime(i domain.WorkItem) string {
@@ -646,6 +714,10 @@ func (p *page) history() {
 			return
 		}
 		b, err := os.ReadFile(paths.ResolveLocal(exports[i].PersonalPath))
+		if exports[i].PersonalPath == "" || errors.Is(err, os.ErrNotExist) {
+			preview.set(historyMissing)
+			return
+		}
 		if err != nil {
 			preview.set(friendlyErrorKO("저장한 개인 일지를 열 수 없습니다.", err))
 			return
@@ -675,7 +747,8 @@ func (p *page) history() {
 	})
 	p.button(396, 18, 124, historyImport, false, p.importJournals)
 	reports.change = func() {
-		open.EnableWindow(reports.selectedRow() >= 0)
+		i := reports.selectedRow()
+		open.EnableWindow(i >= 0 && i < len(exports) && exports[i].OutputDir != "")
 		if saved {
 			show()
 		}
@@ -715,6 +788,8 @@ func (p *page) history() {
 			name := historyPersonal
 			if r.CompanyPath != "" {
 				name = filepath.Base(r.CompanyPath)
+			} else if r.CompanySHA256 != "" {
+				name = historyNoCompany
 			}
 			rows = append(rows, []string{r.CreatedAt.Format("15:04:05"), name})
 		}

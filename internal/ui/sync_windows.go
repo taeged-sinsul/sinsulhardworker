@@ -28,6 +28,7 @@ func (a *app) initSync() {
 	}
 	a.Engine.OnFlowUpdated = func() { a.post(a.flowUpdated) }
 	a.Engine.OnSignals = func() { a.post(a.reconcile) }
+	a.Engine.OnReports = func(v syncengine.ReportProgress) { a.post(func() { a.reportsProgress(v) }) }
 	a.Engine.OnData = func() { a.post(func() { a.reloadSyncData(false) }) }
 	a.syncStatus = a.Engine.Status()
 	a.syncStatus.LoggedIn = a.Engine.LoggedIn()
@@ -82,6 +83,41 @@ func (a *app) refreshSync() {
 	a.main.InvalidateRect(nil, false)
 }
 
+// reportsProgress shows saved files arriving after a login or full restore: a
+// spinning toast and the footer count the downloads until they finish.
+func (a *app) reportsProgress(v syncengine.ReportProgress) {
+	shown := a.statusTone == toneBusy && a.status == reportsProgressText(a.reports)
+	first := a.reports.Total == 0
+	a.reports = v
+	if !v.Finished {
+		// Another message replaces the toast; the footer keeps counting.
+		if first || shown {
+			a.progress(reportsProgressText(v))
+		}
+		a.main.InvalidateRect(nil, false)
+		return
+	}
+	a.reports = syncengine.ReportProgress{}
+	for _, tab := range []int{0, historyTab} {
+		if p := a.pages[tab]; p != nil && a.tab == tab && p.refresh != nil {
+			p.refresh()
+		}
+	}
+	a.main.InvalidateRect(nil, false)
+	switch {
+	case v.Failed:
+		a.caution(ko(fmt.Sprintf(reportsInterrupted, v.Restored)))
+	case v.Restored > 0:
+		a.success(fmt.Sprintf(reportsRestored, v.Restored))
+	case shown:
+		a.message(reportsNone)
+	}
+}
+
+func reportsProgressText(v syncengine.ReportProgress) string {
+	return fmt.Sprintf(reportsLoading, v.Done, v.Total)
+}
+
 func (a *app) triggerSync() {
 	if a.Engine == nil {
 		return
@@ -108,6 +144,8 @@ func (a *app) syncLabel() string {
 func (a *app) syncState() (int, string) {
 	s := a.syncStatus
 	switch {
+	case a.reports.Total > 0:
+		return blue, fmt.Sprintf("일지 받는 중 %d/%d", a.reports.Done, a.reports.Total)
 	case s.Syncing:
 		return blue, "동기화 진행 중"
 	case !s.LoggedIn && s.LastError == syncengine.ErrAuthNeeded.Error():

@@ -20,7 +20,9 @@ type Engine struct {
 	secrets       SecretStore
 	dataDir       string
 	gate          chan struct{}
-	refreshAfter  time.Time // guarded by gate, for short-lived refreshed JWTs
+	refreshAfter  time.Time       // guarded by gate, for short-lived refreshed JWTs
+	reportTried   map[string]bool // guarded by mu: exports not in the archive, checked once per login
+	reportRetry   time.Time       // guarded by mu: no archive access before this
 	trigger       chan struct{}
 	signalTrigger chan struct{}
 	mu            sync.Mutex
@@ -33,9 +35,10 @@ type Engine struct {
 
 	// Set before starting the engine. Invoked serially off the UI thread.
 	OnStatus      func(domain.SyncStatus)
-	OnFlowUpdated func() // post a UI refresh after a Flow cache change
-	OnData        func() // post a UI refresh after receiving remote records
-	OnSignals     func() // reconcile alarms after a batch creates signal work
+	OnFlowUpdated func()                 // post a UI refresh after a Flow cache change
+	OnReports     func(p ReportProgress) // show downloads of saved journals, then refresh
+	OnData        func()                 // post a UI refresh after receiving remote records
+	OnSignals     func()                 // reconcile alarms after a batch creates signal work
 }
 
 func NewEngine(store *sqlite.Store, remote Remote, secrets SecretStore, dataDir string) *Engine {
@@ -225,6 +228,7 @@ func (e *Engine) LoginAndSync(ctx context.Context, serverURL, email, password st
 		e.keySources = KeySources{}
 		e.mu.Unlock()
 		e.refreshAfter = time.Time{}
+		e.retryReports()
 		if err = e.hydrate(ctx, s, &result.Restore, false); err != nil {
 			return err
 		}
@@ -278,8 +282,12 @@ func (e *Engine) RestoreAll(ctx context.Context) (summary RestoreSummary, err er
 		if err := e.hydrate(ctx, s, &summary, true); err != nil {
 			return err
 		}
+		e.retryReports()
 		return e.snapshot(ctx, s, &summary, false)
 	})
+	if err == nil {
+		e.Trigger() // reconnect the saved files in the background
+	}
 	return
 }
 

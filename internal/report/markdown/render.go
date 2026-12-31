@@ -13,6 +13,7 @@ type ChecklistItem struct {
 	Text     string   `json:"text"`
 	Done     bool     `json:"done"`
 	Children []string `json:"children,omitempty"`
+	Group    string   `json:"group,omitempty"` // carry group, set by ParseCarryOver
 }
 
 // LongTermTask is rendered as a 5.N subsection.
@@ -49,6 +50,9 @@ type JournalData struct {
 	Done            []ChecklistItem
 	Pending         []ChecklistItem
 	Tomorrow        []ChecklistItem
+	Waiting         []ChecklistItem // rendered as a subsection of section 2
+	Recurring       []ChecklistItem // rendered as a subsection of section 3
+	LongTermItems   []ChecklistItem // carried long-term items, before LongTerm
 	Issues          []string
 	LongTerm        []LongTermTask
 	Reflection      string
@@ -76,6 +80,13 @@ func BuildJournal(d JournalData) Journal {
 		s[1].Items = append(s[1].Items, it)
 	}
 	s[2].Items = append(s[2].Items, d.Tomorrow...)
+	if len(d.Waiting) > 0 {
+		s[1].Subsections = []Section{{Number: "2.1", Title: CarryLabels[CarryWaiting], Items: d.Waiting}}
+	}
+	if len(d.Recurring) > 0 {
+		s[2].Subsections = []Section{{Number: "3.1", Title: CarryLabels[CarryRecurring], Items: d.Recurring}}
+	}
+	s[4].Items = d.LongTermItems
 	s[3].Body = bulletList(d.Issues)
 	for i, t := range d.LongTerm {
 		var lines []string

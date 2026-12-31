@@ -71,7 +71,7 @@ func fileMatches(path, hash string) bool {
 // resolvePrevious only joins files in the same directory and generation.
 // An incomplete daily export is never treated as an independent journal.
 func resolvePrevious(root, author string, before time.Time) (exportPair, error) {
-	var best, standalone exportPair
+	var best, standalone, edited exportPair
 	if root == "" {
 		return best, nil
 	}
@@ -168,6 +168,11 @@ func resolvePrevious(root, author string, before time.Time) (exportPair, error) 
 				continue
 			}
 			if sc.PersonalSHA256 != "" && !fileMatches(j.Path, sc.PersonalSHA256) {
+				// The user edited this journal after saving it. Its text is
+				// newer than anything from an earlier day.
+				if candidate.newer(edited) {
+					edited = candidate
+				}
 				continue
 			}
 			if !fileMatches(filepath.Join(dir, sc.CompanyFile), sc.CompanySHA256) {
@@ -182,10 +187,15 @@ func resolvePrevious(root, author string, before time.Time) (exportPair, error) 
 			standalone = candidate
 		}
 	}
-	if best.sidecar == nil {
-		return standalone, nil
+	// The latest work date wins. On the same day a complete export is the most
+	// reliable, then an edited one, then a journal without a company report.
+	latest := best
+	for _, p := range []exportPair{edited, standalone} {
+		if p.journal.Path != "" && (latest.journal.Path == "" || p.journal.Date.After(latest.journal.Date)) {
+			latest = p
+		}
 	}
-	return best, nil
+	return latest, nil
 }
 
 // FindLatestSidecar returns the newest complete export before beforeDate.

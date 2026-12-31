@@ -267,6 +267,12 @@ const (
 	historySaved     = "저장한 일지"
 	historyOpenDay   = "이 날짜 일지 열기"
 	historyReports   = "보고서 %d"
+	historyImport    = "지난 일지 가져오기"
+	historyImported  = "일지 %d개를 가져왔습니다."
+	historySkipped   = " 이미 다른 내용으로 저장된 날짜 %d개는 건너뛰었습니다."
+	historyArchived  = " 클라우드에 %d개를 올렸습니다."
+	historyUnsent    = " 클라우드 업로드는 %d개가 남았습니다. 같은 파일을 다시 가져오면 이어서 올립니다."
+	historyPersonal  = "개인 일지만 있음"
 	historyNoReport  = "이 날짜에 저장한 일지가 없습니다."
 )
 
@@ -731,6 +737,9 @@ func warningTextKO(w dual.Warning) string {
 		text = fmt.Sprintf("‘%s’은(는) 어제 계획과 같지만 오늘 메모에 완료 근거가 없습니다.", nth(q, 0))
 	case "carry_unresolved":
 		text = fmt.Sprintf("어제 계획한 ‘%s’이(가) 오늘 보고서에 없습니다. 완료했는지 확인해 주세요.", nth(q, 0))
+	case "carry_restored":
+		n, _, _ := strings.Cut(w.Message, " ")
+		text = fmt.Sprintf("초안에서 빠진 이전 일지 업무 %s건을 다시 넣었습니다. 끝난 업무면 지워 주세요.", n)
 	case "template_drift":
 		text = driftKO(w.Message)
 	case "no_template":

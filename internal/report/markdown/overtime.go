@@ -32,6 +32,12 @@ type OvertimeLedger struct {
 	Month string // YYYY-MM
 	Rows  []OvertimeRow
 	Carry *MonthCarry
+	// PriorMinutes is everything confirmed before Month; nil when the journal
+	// keeps no running total.
+	PriorMinutes *int
+	// Extra holds free-form lines of section 7, such as compensatory leave
+	// plans, that must survive from one journal to the next.
+	Extra []string
 }
 
 // ConfirmedMinutes computes actual-scheduled-excluded, wrapping past midnight.
@@ -122,6 +128,11 @@ func (l *OvertimeLedger) Upsert(r OvertimeRow) error {
 func (l OvertimeLedger) Advance(target time.Time, prevFile string) (next OvertimeLedger, rolled bool) {
 	month := target.Format("2006-01")
 	next.Month = month
+	next.Extra = append([]string(nil), l.Extra...)
+	if l.PriorMinutes != nil {
+		n := *l.PriorMinutes
+		next.PriorMinutes = &n
+	}
 	byMonth := map[string][]OvertimeRow{}
 	for _, r := range l.Rows {
 		if len(r.Date) >= 7 {
@@ -146,6 +157,9 @@ func (l OvertimeLedger) Advance(target time.Time, prevFile string) (next Overtim
 	}
 	prev := OvertimeLedger{Month: prevMonth, Rows: byMonth[prevMonth]}
 	next.Carry = &MonthCarry{Month: prevMonth, ConfirmedMinutes: prev.ConfirmedTotal(), LastFile: prevFile}
+	if next.PriorMinutes != nil {
+		*next.PriorMinutes += prev.ConfirmedTotal()
+	}
 	return next, true
 }
 
@@ -182,6 +196,7 @@ func (l OvertimeLedger) VerifyTotal(reported int) error {
 // filenames. Only valid clock values are retained from a parsed journal.
 func (l OvertimeLedger) ForProvider() OvertimeLedger {
 	l.Rows = append([]OvertimeRow(nil), l.Rows...)
+	l.Extra = nil
 	for i := range l.Rows {
 		r := &l.Rows[i]
 		r.Note = ""
@@ -229,6 +244,13 @@ func (l OvertimeLedger) Render() string {
 		fmt.Fprintf(&b, " · 미확정 %d건 제외", n)
 	}
 	b.WriteString("\n")
+	if l.PriorMinutes != nil {
+		all := *l.PriorMinutes + total
+		fmt.Fprintf(&b, "- 전체 확정 누적: %d분 (%s)\n", all, FormatMinutes(all))
+	}
+	if len(l.Extra) > 0 {
+		b.WriteString("\n" + strings.Join(l.Extra, "\n") + "\n")
+	}
 	return b.String()
 }
 
@@ -237,11 +259,27 @@ func escapeCell(s string) string {
 }
 
 var (
-	reMonthLine = regexp.MustCompile(`기준월\s*[:：]\s*(\d{4}-\d{2})`)
+	reMonthLine = regexp.MustCompile(`(?:기준월|기록 대상 월)[\s*]*[:：][\s*]*(\d{4}-\d{2})`)
 	reCarryLine = regexp.MustCompile(`이월\s*[:：]\s*(\d{4}-\d{2})\D*?(\d+)\s*분(?:.*?참조\s*[:：]\s*(\S+))?`)
 	reRowDate   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 	reLeadInt   = regexp.MustCompile(`^\d+`)
+	reExcluded  = regexp.MustCompile(`^(\d+)\s*분?$`)
+	reHours     = regexp.MustCompile(`(\d+)\s*시간(?:\s*(\d+)\s*분)?`)
+	reMonth     = regexp.MustCompile(`\d{4}-\d{2}`)
+	reField     = regexp.MustCompile(`^-\s*\**([^:：*]+?)\**\s*[:：]\**\s*(.*)$`)
 )
+
+// durationMinutes reads "2시간 30분", "45분" or a plain minute count.
+func durationMinutes(s string) (int, bool) {
+	if m := reHours.FindStringSubmatch(s); m != nil {
+		h, _ := strconv.Atoi(m[1])
+		n, _ := strconv.Atoi(m[2])
+		return h*60 + n, true
+	}
+	v := reLeadInt.FindString(s)
+	n, err := strconv.Atoi(v)
+	return n, err == nil
+}
 
 // ParseOvertimeLedger reads section 7 of a journal (or the whole text when no
 // section 7 heading exists). Missing sections yield an empty ledger.
@@ -251,8 +289,9 @@ func ParseOvertimeLedger(md string) OvertimeLedger {
 		body = md
 	}
 	var l OvertimeLedger
-	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
-		line = strings.TrimSpace(line)
+	var all *int
+	for _, raw := range splitLines(body) {
+		line := strings.TrimSpace(raw)
 		if m := reMonthLine.FindStringSubmatch(line); m != nil && l.Month == "" {
 			l.Month = m[1]
 			continue
@@ -263,6 +302,9 @@ func ParseOvertimeLedger(md string) OvertimeLedger {
 			continue
 		}
 		if !strings.HasPrefix(line, "|") {
+			if ok && !l.field(line, &all) {
+				l.Extra = append(l.Extra, strings.TrimRight(raw, " \t"))
+			}
 			continue
 		}
 		cells := strings.Split(strings.Trim(line, "|"), "|")
@@ -276,13 +318,18 @@ func ParseOvertimeLedger(md string) OvertimeLedger {
 		if len(cells) > 5 {
 			r.Note = cells[5]
 		}
-		r.ExcludedMinutes, _ = strconv.Atoi(reLeadInt.FindString(cells[3]))
+		if m := reExcluded.FindStringSubmatch(cells[3]); m != nil {
+			r.ExcludedMinutes, _ = strconv.Atoi(m[1])
+		} else if !emptyEntry(cells[3]) {
+			// A hand-written break column explains rather than counts.
+			r.Note = strings.TrimSpace("휴게: " + cells[3] + " / " + r.Note)
+		}
 		conf := cells[4]
 		r.Uncertain = conf == "" || strings.ContainsAny(conf, "?？") || strings.Contains(r.Note, "미확정") ||
 			strings.Contains(r.ScheduledEnd, "?") || strings.Contains(r.ActualEnd, "?")
-		if v := reLeadInt.FindString(conf); v != "" {
-			r.ConfirmedMinutes, _ = strconv.Atoi(v)
-		} else if !r.Uncertain {
+		if v, ok := durationMinutes(conf); ok {
+			r.ConfirmedMinutes = v
+		} else {
 			r.Uncertain = true
 		}
 		l.Rows = append(l.Rows, r)
@@ -290,5 +337,76 @@ func ParseOvertimeLedger(md string) OvertimeLedger {
 	if l.Month == "" && len(l.Rows) > 0 {
 		l.Month = l.Rows[len(l.Rows)-1].Date[:7]
 	}
+	if all != nil {
+		month := OvertimeLedger{Rows: l.Rows}
+		if n := *all - month.ConfirmedTotal(); n >= 0 {
+			l.PriorMinutes = &n
+		}
+	}
+	if l.Carry != nil && l.Carry.Month == "" {
+		if t, err := time.Parse("2006-01", l.Month); err == nil {
+			l.Carry.Month = t.AddDate(0, -1, 0).Format("2006-01")
+		} else {
+			l.Carry = nil
+		}
+	}
+	l.Extra = trimExtra(l.Extra)
 	return l
+}
+
+// field consumes a line that Render writes again from the ledger. It reports
+// false for lines that must be kept as they are.
+func (l *OvertimeLedger) field(line string, all **int) bool {
+	if line == "---" || strings.HasPrefix(line, ">") || line == "- (없음)" {
+		return true
+	}
+	if strings.HasPrefix(line, "#") {
+		return strings.Contains(line, "평일 연장근무")
+	}
+	m := reField.FindStringSubmatch(line)
+	if m == nil {
+		return false
+	}
+	value := strings.TrimSpace(m[2])
+	switch strings.TrimSpace(m[1]) {
+	case "기준월", "기록 대상 월", "이번 달 확정 합계", "당월 확정 누적":
+		return true
+	case "전월 확정 누적":
+		if n, ok := durationMinutes(reMonth.ReplaceAllString(value, "")); ok && l.Carry == nil {
+			l.Carry = &MonthCarry{ConfirmedMinutes: n}
+			if at := reMonth.FindStringIndex(value); at != nil && at[0] == 0 {
+				l.Carry.Month = value[:at[1]]
+			} else if h := reHours.FindStringIndex(value); h == nil || h[0] != 0 {
+				l.Carry = nil
+			}
+		}
+		return true
+	case "전월 상세 참조":
+		if f := strings.Fields(strings.ReplaceAll(value, "`", " ")); len(f) > 0 && strings.HasSuffix(f[0], ".md") && l.Carry != nil {
+			l.Carry.LastFile = f[0]
+		}
+		return true
+	case "전체 확정 누적":
+		if n, ok := durationMinutes(value); ok {
+			*all = &n
+		}
+		return true
+	case "미확정 내역":
+		return emptyEntry(value)
+	}
+	return false
+}
+
+func trimExtra(lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		if strings.TrimSpace(l) == "" && (len(out) == 0 || out[len(out)-1] == "") {
+			continue
+		}
+		out = append(out, l)
+	}
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
+	}
+	return out
 }

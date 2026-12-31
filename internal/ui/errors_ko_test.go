@@ -67,6 +67,7 @@ func TestScreenTextKO(t *testing.T) {
 		flowChatCue, flowJournalAdded, flowSyncing, flowSynced, flowRefreshing, flowReloaded,
 		memoToday, memoSaving, memoSaved, memoSaveFailed, draftResume, workAdded, routineSaved, routineDeleted,
 		reviewBlocking, reviewRowsHint, reviewNoFindings, reviewSavedPill, reviewHistory,
+		historyImport, historyImported, historySkipped, historyArchived, historyUnsent, historyPersonal,
 		historyNotes, historySaved, historyOpenDay, historyReports, historyNoReport,
 		exportSaved, exportAgainTitle, exportAgainBody, exportAgainYes, exportAgainNo, exportAgainAsk,
 		exportHistoryPending, exportHistoryRetry, exportHistoryDone, exportsRecovered, exportsRecoverFailed,

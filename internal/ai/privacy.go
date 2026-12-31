@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -135,6 +136,9 @@ func (c PrivacyConfig) IsPrivateLine(line string) bool {
 			return true
 		}
 	}
+	if HasPersonalLabel(content) && slices.Contains(c.LinePrefixes, personalLabel) {
+		return true
+	}
 	for _, t := range c.Tags {
 		if t != "" && strings.Contains(lower, strings.ToLower(t)) {
 			return true
@@ -146,6 +150,32 @@ func (c PrivacyConfig) IsPrivateLine(line string) bool {
 		}
 	}
 	return false
+}
+
+const personalLabel = "[개인]"
+
+// HasPersonalLabel reports whether [개인] is one of the labels that open a
+// line, as in "- [ ] **[대기][개인]** 은행 방문".
+func HasPersonalLabel(line string) bool {
+	s := stripListMarker(line)
+	for {
+		s = strings.TrimLeft(s, "* ")
+		if strings.HasPrefix(s, personalLabel) {
+			return true
+		}
+		end := strings.IndexByte(s, ']')
+		if !strings.HasPrefix(s, "[") || end < 0 {
+			return false
+		}
+		s = s[end+1:]
+	}
+}
+
+// WithoutPersonalLabel keeps every rule except the [개인] label.
+func (c PrivacyConfig) WithoutPersonalLabel() PrivacyConfig {
+	c = c.withDefaults()
+	c.LinePrefixes = slices.DeleteFunc(slices.Clone(c.LinePrefixes), func(p string) bool { return p == personalLabel })
+	return c
 }
 
 // Split applies layer 1 to free-form notes. Lines nested (more indented)

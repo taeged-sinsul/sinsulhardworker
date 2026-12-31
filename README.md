@@ -40,7 +40,7 @@ $env:CGO_ENABLED = '0'
 go test -count=1 ./...
 go vet ./...
 go generate ./cmd/sinsulhardworker
-go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.4.0" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
+go build -trimpath -ldflags="-s -w -H=windowsgui -X main.version=v0.4.1" -o dist/sinsulhardworker.exe ./cmd/sinsulhardworker
 node --test server/pocketbase/test/*.test.mjs
 ```
 
@@ -87,11 +87,17 @@ The default company template mapping expects the 일일업무보고 sheet, with 
 
 Choose 최근 일지 열기 to return to the current draft or saved pair. If the company template is missing, choose it in 설정 → 템플릿 first. Privacy findings, missing company entries or excess rows need review. Saving writes the Markdown, workbook and JSON sidecar in `data\reports\{yymmdd}_업무일지\`. The journal is `{yyyy-mm-dd}.md`. The workbook is `{author}_{yymmdd}.xlsx`, or `일일업무보고_{yymmdd}.xlsx` when the sanitized author name is empty. The JSON sidecar uses the same base name as the workbook. Existing reports receive a shared collision suffix. History previews the journal and links to the export directory.
 
+### Earlier journals and carried work
+
+In 일지 보관함 choose 지난 일지 가져오기 and pick a ZIP of journals or one Markdown file. Files must be named `YYYY-MM-DD.md`; folders inside the ZIP do not matter. They are copied to `data\reports\YYYY-MM\`, added to the history and, when 일지 저장 시 S3에 업로드 is on and you are signed in, uploaded to your cloud archive. A date that already has a different journal is skipped, never overwritten. Import the same file again to resume an interrupted upload.
+
+A new draft starts from the journal with the latest work date before its own, whether the app wrote it or you did. Unfinished `- [ ]` items under headings containing 진행 중, 예정/내일/이번 주/다음 주, 대기, 장기 or 반복 carry over with their details. If an AI draft leaves one out, the app puts it back and lists this in the review. Items finished today or marked `[O]` stop carrying over. Section 7 keeps its overtime rows, running total and free-form leave notes.
+
 ### AI and privacy
 
 The selected provider uses a fixed model with medium reasoning effort. OpenAI uses GPT-6.1 Terra (`gpt-6.1-terra`) and Gemini uses Helium (`gemini-helium`). Preview and quick save send filtered notes and previous journal text to that provider for the personal draft. The company draft uses filtered work data, carry candidates and template rules. If generation fails, the app can fall back to a local draft.
 
-To keep material out of journal-generation requests, prefix a line with `~`, `[개인]` or `#private`, tag it with `#private` or `#개인`, or enclose it between `---private---` and `---end---`. The app restores withheld notes and work items locally under 개인 메모 (AI 미전송). High-severity privacy findings block export. **S3 uploads include the private notes in the saved personal journal.**
+To keep material out of journal-generation requests, prefix a line with `~`, `[개인]` or `#private` (`[개인]` also works after other labels, as in `**[대기][개인]**`), tag it with `#private` or `#개인`, or enclose it between `---private---` and `---end---`. The app restores withheld notes and work items locally under 개인 메모 (AI 미전송). High-severity privacy findings block export. **S3 uploads include the private notes in the saved personal journal.**
 
 With Gemini selected, [Gemini Decision 2](https://ai.google.dev/gemini-api/docs/decisions) can make one extra check against filtered notes and work items. It sees company draft content only after privacy checks and receives no personal draft or previous journal. A probability of at least 95% for an unsupported completion claim or missing follow-up pauses quick save for review. The check never edits the draft. If it fails or times out after five seconds, saving can proceed.
 

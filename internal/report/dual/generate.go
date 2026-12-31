@@ -204,7 +204,8 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 	}
 	previous := ai.SplitPreviousJournal(prevText, cfg)
 	safePrev := previous.Safe
-	d.CarryOver = markdown.ParseJournal(safePrev).CarryOver()
+	d.CarryOver = markdown.ParseCarryOver(safePrev)
+	localCarry := personalCarry(prevText, cfg)
 	ledger := markdown.OvertimeLedger{Month: in.Date.Format("2006-01")}
 	if prevText != "" {
 		// Preserve notes in the local ledger, but never interpret a table pasted
@@ -244,7 +245,7 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 	companyIn := ai.CompanyInput{Context: wc, CarryCandidates: d.CarryCandidates, Enums: d.Enums, Slots: slots, ColumnDMode: ai.ColumnDMode(d.Mapping.ColumnDMode)}
 	var carryText []string
 	for _, c := range d.CarryOver {
-		carryText = append(carryText, c.Text)
+		carryText = append(carryText, c.Text+" ("+markdown.CarryLabels[c.Group]+")")
 	}
 	personalIn := ai.PersonalInput{
 		Date: in.Date.Format(time.DateOnly), Weekday: d.Weekday, DayNumber: d.DayNumber, RolloverSummary: providerLedger.RolloverSummary(),
@@ -271,6 +272,10 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 		md := markdown.Render(j)
 		if in.PersonalTemplate != "" {
 			md = markdown.ApplyTemplate(safe.Template, j)
+		}
+		if in.PersonalTemplate != "" {
+			// A template without placeholders still has to receive open work.
+			md, _ = markdown.EnsureCarryOver(md, openCarry(local, d))
 		}
 		return ai.AppendWithheld(md, withheld)
 	}
@@ -327,6 +332,15 @@ func (g *Generator) Generate(ctx context.Context, in Input) (*DualDraft, error) 
 			warn("day_number_missing", SeverityWarn, "dayNumber", "journal text does not mention Day %d", d.DayNumber)
 		}
 	}
+	if d.PersonalSource == "ai" {
+		var restored []markdown.ChecklistItem
+		d.PersonalMarkdown, restored = ensureCarry(d.PersonalMarkdown, d.CarryOver)
+		if len(restored) > 0 {
+			warn("carry_restored", SeverityInfo, "", "%d items from the previous journal were missing from the draft and were added", len(restored))
+		}
+	}
+	// Items labelled [개인] never reach the provider, so add them last.
+	d.PersonalMarkdown, _ = ensureCarry(d.PersonalMarkdown, localCarry)
 	switch {
 	case cErr != nil && g.FallbackOffline:
 		company, d.CompanySource = ai.OfflineCompany(companyIn), "offline"
@@ -377,12 +391,65 @@ func offlineJournalData(in Input, d *DualDraft) markdown.JournalData {
 		}
 	}
 	appendJournalMemo(&jd, in, done)
+	finished := map[string]bool{}
+	for text := range done {
+		finished[markdown.TaskKey(text)] = true
+	}
 	for _, c := range d.CarryOver {
-		if !done[normalize(c.Text)] {
-			jd.Tomorrow = append(jd.Tomorrow, markdown.ChecklistItem{Text: c.Text, Children: c.Children})
+		if c.Group != markdown.CarryRecurring && finished[markdown.TaskKey(c.Text)] {
+			continue
+		}
+		switch c.Group {
+		case markdown.CarryProgress:
+			jd.Pending = append(jd.Pending, c)
+		case markdown.CarryWaiting:
+			jd.Waiting = append(jd.Waiting, c)
+		case markdown.CarryLongTerm:
+			jd.LongTermItems = append(jd.LongTermItems, c)
+		case markdown.CarryRecurring:
+			jd.Recurring = append(jd.Recurring, c)
+		default:
+			jd.Tomorrow = append(jd.Tomorrow, c)
 		}
 	}
 	return jd
+}
+
+// openCarry is the carried work that today's notes did not finish.
+func openCarry(in Input, d *DualDraft) []markdown.ChecklistItem {
+	jd := offlineJournalData(in, d)
+	var out []markdown.ChecklistItem
+	for _, items := range [][]markdown.ChecklistItem{jd.Pending, jd.Tomorrow, jd.Waiting, jd.LongTermItems, jd.Recurring} {
+		for _, it := range items {
+			if it.Group != "" {
+				out = append(out, it)
+			}
+		}
+	}
+	return out
+}
+
+// ensureCarry adds missing items above the locally appended private section.
+func ensureCarry(md string, items []markdown.ChecklistItem) (string, []markdown.ChecklistItem) {
+	if body, tail, found := strings.Cut(md, "\n"+ai.WithheldHeading+"\n"); found {
+		body, added := markdown.EnsureCarryOver(body, items)
+		return strings.TrimRight(body, "\n") + "\n\n" + ai.WithheldHeading + "\n" + tail, added
+	}
+	return markdown.EnsureCarryOver(md, items)
+}
+
+// personalCarry returns open items labelled [개인]. They stay out of every AI
+// request but must not disappear from the user's own journal. Text hidden by
+// other private markers is still left behind.
+func personalCarry(previous string, cfg ai.PrivacyConfig) []markdown.ChecklistItem {
+	open := cfg.WithoutPersonalLabel()
+	var out []markdown.ChecklistItem
+	for _, it := range markdown.ParseCarryOver(ai.SanitizePreviousJournal(previous, open)) {
+		if ai.HasPersonalLabel(it.Text) && cfg.IsPrivateLine(it.Text) {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 func normalize(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), " ") }

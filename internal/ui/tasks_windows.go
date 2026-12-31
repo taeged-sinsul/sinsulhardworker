@@ -602,7 +602,7 @@ func historyNotesText(note string, entries []domain.JournalEntry) string {
 func (p *page) history() {
 	p.cols = []span{{contentL, 520}, {536, contentR}}
 	p.yb = 450
-	p.heading(248, 22, 400, "일지 보관함")
+	p.heading(248, 22, 140, "일지 보관함")
 	// Stored export paths follow the portable folder when it is moved.
 	paths := domain.PathsFor(p.DataDir)
 	dates := p.list(248, 76, 272, 574, []string{"기록 날짜", "보고서"}, 176, 0)
@@ -673,6 +673,7 @@ func (p *page) history() {
 			}
 		})
 	})
+	p.button(396, 18, 124, historyImport, false, p.importJournals)
 	reports.change = func() {
 		open.EnableWindow(reports.selectedRow() >= 0)
 		if saved {
@@ -711,7 +712,11 @@ func (p *page) history() {
 		}
 		var rows [][]string
 		for _, r := range exports {
-			rows = append(rows, []string{r.CreatedAt.Format("15:04:05"), filepath.Base(r.CompanyPath)})
+			name := historyPersonal
+			if r.CompanyPath != "" {
+				name = filepath.Base(r.CompanyPath)
+			}
+			rows = append(rows, []string{r.CreatedAt.Format("15:04:05"), name})
 		}
 		reports.rows(rows, len(rows)-1)
 		reports.change()
